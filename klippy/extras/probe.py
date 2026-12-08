@@ -278,7 +278,12 @@ class DescendToEndstopHelper:
         LookupZSteppers(config, self.mcu_probe.add_stepper)
     def descend_until_trigger(self, gcmd):
         toolhead = self.printer.lookup_object('toolhead')
-        pos = bed_descend_position(toolhead, self.probe_travel_limit)
+        # PROBE_TRAVEL_LIMIT overrides probe_travel_limit for one probe:
+        # bed_joint_calibrate probes a tilted bed, whose contact can lie far
+        # beyond the configured limit.  Never below the rail's minimum.
+        limit = gcmd.get_float('PROBE_TRAVEL_LIMIT', self.probe_travel_limit,
+                               minval=self.z_min_position)
+        pos = bed_descend_position(toolhead, limit)
         speed = self.param_helper.get_probe_params(gcmd)['probe_speed']
         phoming = self.printer.lookup_object('homing')
         check_movement = (self.always_check_movement

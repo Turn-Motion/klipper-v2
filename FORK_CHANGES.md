@@ -193,10 +193,11 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 
 | File | Change | Why |
 |------|--------|-----|
-| `klippy/extras/probe.py` | `bed_lift_coord()` / `bed_descend_position()` move every bed axis by the same **delta** as Z (used by PROBE_CALIBRATE, PROBE_ACCURACY, sample retract, `ProbePointsHelper._raise_tool`, `DescendToEndstopHelper`); `LookupZSteppers` takes `axis_roster.get_bed_steppers`; `probe_travel_limit` option (default `max(-1.5, position_min)`) | the bed motors carry the bed together; a z_tilt correction between them must survive probe lifts; the probe trigger must halt all of them |
+| `klippy/extras/probe.py` | `bed_lift_coord()` / `bed_descend_position()` move every bed axis by the same **delta** as Z (used by PROBE_CALIBRATE, PROBE_ACCURACY, sample retract, `ProbePointsHelper._raise_tool`, `DescendToEndstopHelper`); `LookupZSteppers` takes `axis_roster.get_bed_steppers`; `probe_travel_limit` option (default `max(-1.5, position_min)`); a `PROBE_TRAVEL_LIMIT=` parameter overrides it for one probe (never below `position_min`) | the bed motors carry the bed together; a z_tilt correction between them must survive probe lifts; the probe trigger must halt all of them |
 | `klippy/extras/load_cell_probe.py` | uses `probe.bed_descend_position`, `probe_travel_limit` and `axis_roster.bed_delta_position` | same |
 | `klippy/extras/z_tilt.py` | `ZAdjustHelper` takes its steppers from `axis_roster.get_bed_steppers`; when they map to different axes it uses `_adjust_axes`: one coordinated move (mean-relative corrections) and session g-code offsets so every bed axis reports the same coordinate.  Stock multi-Z path kept for other kinematics.  **The correction is `curpos + (adj - mean)`** - an adjustment is the fitted bed height at that screw, so a positive value moves that screw away from the nozzle, matching what upstream's detach/reattach walk produces.  **The offsets are shifted by the distance each axis moved, not assigned absolutely**, so offsets this module does not own (tool change, babystep, probe calibration) survive a levelling pass | per-axis levelling of the bed |
 | `klippy/extras/bed_mesh.py`, `bed_tilt.py`, `z_thermal_adjust.py` | Z adjustments applied to every bed axis (`bed_tilt` reads a `<axis>_adjust` option per extra bed axis); the rapid scan's lift and descent go through `axis_roster.bed_lift_coord` | a scan must run over the bed as levelled, not over a plate flattened by its own lift |
+| `klippy/extras/bed_joint_calibrate/` (fork-only package), `klippy/extras/bed_joint_sim_probe.py` | `BED_JOINT_CALIBRATE` / `BED_JOINT_APPLY` / `BED_JOINT_VERIFY`: probes the bed at tilted poses through the stock probe session and fits the A/B/Z pivots and the A/B endstop errors.  Uses `probe.start_probe_session` / `run_probe` / `pull_probed_results` and reads the trigger as **`ProbeResult.test_z`**: upstream's index 2 is `bed_z`, which has the probe's `z_offset` taken off, and using it shifts every touch by `z_offset`.  Sends `PROBE_TRAVEL_LIMIT=` per probe (a tilted contact lies far past the configured limit).  `APPLY` stages `a_joint_home_x`/`b_joint_home_x` in `[bed_joint_carriages]` (the v3 fork used `[cartesianxy3z2h]`), `[z_tilt] z_positions`, `[CartesianXY3ZSafety]` and the A/B `position_endstop`, only for sections that exist.  `[bed_joint_sim_probe]` replaces the probe with a simulated bed for the Docker sim | the bed joint geometry is measured, not taken from drawings |
 | `klippy/extras/manual_probe.py` | `move_z` jogs every bed motor together through `axis_roster.bed_lift_coord` | jogging the z axis alone tips a multi-screw bed, so the height being calibrated would not be the height printed at |
 
 ### 4.5 Print recovery and estimation
@@ -215,7 +216,7 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 
 | File | Change |
 |------|--------|
-| `Dockerfile.sim`, `docker-compose.sim.yml`, `sim/` | Linux host MCU simulator (see `sim/entrypoint.sh`) |
+| `Dockerfile.sim`, `docker-compose.sim.yml`, `sim/` | Linux host MCU simulator (see `sim/entrypoint.sh`); `KLIPPER_CFG` can be overridden to start any sim profile |
 | `src/linux/gpio_sim.c` (fork-only) | simulated GPIO, swapped in for `src/linux/gpio.c` by the sim entrypoint only |
 | `src/Kconfig`, `src/linux/Kconfig`, `src/sched.c`, `src/stepper.c` | `STEPPER_PAST_THRESHOLD_US` / `SCHED_TIMER_PAST_THRESHOLD_US` (1000/0 us on real MCUs, 500 ms on the Linux process) replace the hard-coded "too far in past" limits |
 | `.gitattributes`, `.gitignore` | LF for scripts; ignore IDE folders |
@@ -236,6 +237,9 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 | `sim/compare_moves.py` | **fork-only** | diffs two `[move_capture]` captures move by move |
 | `sim/printer.sim.rotary.cfg`, `sim/printer.sim.uvderived.cfg` | **fork-only** | thin overlays that `[include]` the baseline profile and override only what differs |
 | `gcode/bed_pose_smoke.gcode`, `gcode/rotary_smoke.gcode` | **fork-only** | motion exercises for the batch-mode runs |
+| `test/bed_joint/test_command.py`, `test_fit.py`, `test_geometry.py`, `test_machine_toml.py`, `test_plan.py`, `test_report.py`, `test_verify.py`, `fakes.py`, `support.py`, `*.toml` | **fork-only** | `BED_JOINT_CALIBRATE` end to end against a simulated machine, through upstream's real `SampleAveragingHelper` and `DescendToEndstopHelper` (only the pin and homing are faked).  The fake probe has a non-zero `z_offset`, so reading `bed_z` instead of `test_z` fails a test |
+| `scripts/bedjoint_calibrate.py` | **fork-only** | offline refit, plan and verify of probe logs (`demo` runs a synthetic end to end) |
+| `sim/bed_joint.sim.cfg` | **fork-only** | `BED_JOINT_CALIBRATE` in the Docker sim, with a deliberately off geometry for the fit to find |
 
 All three unit tests also run standalone with plain Python and no
 compiler, so they are usable without Docker.
@@ -249,7 +253,7 @@ compiler, so they are usable without Docker.
   not enforced. G-code files must declare `M83`/`M82` explicitly; the
   default is upstream's (absolute, M82).
 - Probe descents stop at `probe_travel_limit` (default -1.5, never
-  below `position_min`).
+  below `position_min`), or at `PROBE_TRAVEL_LIMIT=` for one probe.
 - After `Z_TILT_ADJUST` the Z, A and B motors sit at different physical
   heights and g-code offsets make them report the same coordinate. The
   offsets are session-only and reset on the next G28.

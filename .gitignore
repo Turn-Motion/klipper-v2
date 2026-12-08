@@ -4,6 +4,8 @@ out
 .config
 .config.old
 klippy/.version
+# Runtime output from the simulation containers
+sim/logs/
 .vs/
 .vscode/
 

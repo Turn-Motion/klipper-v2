@@ -1,0 +1,25 @@
+# Calibration overlay for one physical unit.  Same keys as machine.toml,
+# only the values that were measured.  Selected by serial: pass --serial,
+# set TURN_MACHINE_SERIAL, or name this file after the unit.
+#
+# This example repeats the nominal values, so loading it changes nothing.
+
+[unit]
+serial = "TM-0000"
+measured = "2026-09-25"
+method = "example only, nominal values"
+
+[table.supports.A]           # pivot measured with a dial indicator; home from the controller
+pivot = [-23, 18.4, -6.2625]
+arm_length = 53.07
+home = 468.6
+zero_offset = 0.0            # endstop error: carriage displacement (down) at G-code 0
+
+[objects.stop_A]             # stop gap measured with a feeler gauge at home
+origin = [-11.64, 0, 0]
+
+[objects.stop_B]
+origin = [8.54, 0, 0]
+
+[tools.E1]
+nozzle_offset = [0, 0, 0]

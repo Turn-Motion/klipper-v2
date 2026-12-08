@@ -1,0 +1,109 @@
+# Turn Motion tilting-table printer — machine configuration.
+#
+# Every number here is a design dimension, written once.  Measured values for
+# one physical unit go in calibration/<serial>.toml (same keys, only what was
+# measured) and are applied on top of this file.
+#
+# Datums: world X right, Y back, Z up.  The zero configuration (every joint 0)
+# is the assembled, level pose the dimensions are taken from; the table frame
+# then coincides with world, its top face at z = 0 and its corner at the origin.
+# Joint values are the G-code values; the lifts point along -Z (firmware Z-down).
+
+[machine]
+name = "turn_printer"
+units = "mm"
+
+# ── Table: a rigid plate held by three supports.  Each support is a vertical
+#    lift carrying a carriage; an arm pivots on the table and slides on the
+#    carriage; the slide block is at the arm's far end.
+#    Frames per support: rail_A, carriage_A (lift_A), arm_A (slide_A), block_A.
+[table]
+size = [600, 300, 12]        # width (X), depth (Y), thickness
+
+[table.kinematics]
+type = "three_point_tilting" # the three lift heights determine the table pose
+
+[table.supports.A]           # front-left
+position = [0, 0]            # lift axis in the machine XY datum
+lift_axis = [0, 0, -1]       # +1 on the lift moves the carriage this way
+pivot = [-23, 18.4, -6.2625] # arm pivot on the table, in support coordinates (from the carriage datum at `position`)
+slide_axis = [1, 0, 0]       # passive slide direction; the arm lies along it, pointing outboard
+arm_length = 53.07           # pivot → block face
+limits = [-90, 439]          # lift joint limits
+home = 468.6                 # lift endstop position
+# visuals = false            # drop the generated arm/block/rail drawings once real meshes exist
+
+[table.supports.B]           # front-right
+position = [600, 0]
+lift_axis = [0, 0, -1]
+pivot = [23, 18.4, -6.2625]
+slide_axis = [1, 0, 0]
+arm_length = 53.07
+limits = [-90, 439.8]
+home = 468.6
+
+[table.supports.Z]           # back centre
+position = [300, 300]
+lift_axis = [0, 0, -1]
+pivot = [0, 23, -6.2625]
+slide_axis = [0, 1, 0]
+arm_length = 53.07
+limits = [-90, 438.8]
+home = 468.6
+
+# ── Gantries and tools.  A gantry is an X beam travelling in Y: it owns only Y, and the tools on it
+#    share that Y.  Each tool's carriage owns its X: its own rail, endstop and travel.  The nozzle
+#    plane is world z = nozzle_z.  Homes and limits are the printer.cfg values quoted in the
+#    2026-09-28 schema brief; check them against the live printer.cfg (an older copy of the config
+#    had X -32.5 and Y -95.65).
+[gantries.G0]
+limits = { Y = [-97.4, 280] }
+home = { Y = -97.4 }         # Y endstop (printer.cfg)
+nozzle_z = 0
+min_tool_separation = 50     # firmware: nozzle-to-nozzle distance the carriages keep (the bodies below say 80; see the load warning)
+# park = { Y = -97.4 }       # Y while none of its tools is selected (default: home)
+# body = { x = [-60, 660], y = [-40, 40], z = [30, 130] }   # beam box, for a gantry-to-gantry clearance pair
+
+[tools.E0]
+id = 0
+gantry = "G0"
+material = "PETG"
+color = "#e8e0d0"
+body = { x = [-45, 30], y = [-50, 35], z = [8, 68] }   # reach from the nozzle tip
+nozzle_offset = [0, 0, 0]    # OPEN: E1 is the reference; the tool-change macros apply Y_ADJUST=+/-6 and
+                             # Z_ADJUST=-/+0.8, so E0 sits 6 mm off in Y and 0.8 mm in Z.  Confirm the sign from
+                             # the macro before writing it (a G-code offset is the opposite of the physical one).
+limits = { X = [-33.55, 570] }
+home = { X = -33.55 }        # X endstop (printer.cfg)
+park = { X = -33.05 }        # carriage X while the other tool prints
+status = "assumed"           # body dimensions not yet measured
+
+[tools.E1]
+id = 1
+gantry = "G0"
+material = "CF"
+color = "#2a2a2e"
+body = { x = [-50, 20], y = [-40, 35], z = [8, 68] }
+nozzle_offset = [0, 0, 0]    # reference tool
+limits = { X = [50, 655.15] } # the second carriage cannot travel below X = 50
+home = { X = 655.15 }        # X endstop (printer.cfg)
+park = { X = 654.65 }
+status = "assumed"
+
+# ── Objects in the scene: each sits on a frame and may have a mesh (drawing),
+#    a box (drawing and clearance), or both.  Placement: `support = "A"` means
+#    fixed to that support's carriage and measured from its block face at home;
+#    otherwise `parent` (fixed to) and `relative_to` (measured in), default world.
+#    `anchor` says which face of the box sits at `origin`.  Keys: mesh, scale,
+#    color, alpha, size | lo + hi, collide, origin, rpy, anchor.
+#    Mesh paths are relative to this file; put files under assets/.
+[objects]
+stop_A = { support = "A", origin = [-11.64, 0, 0], anchor = "+x", size = [25, 70, 100] }   # hard stop; gap at home
+stop_B = { support = "B", origin = [8.54, 0, 0],  anchor = "-x", size = [25, 70, 100] }
+# frame  = { mesh = "assets/frame.stl", color = "#8a8f98", alpha = 0.35, collide = false }
+# bucket = { origin = [640, -60, -20], mesh = "assets/bucket.stl", size = [40, 40, 60] }
+
+# ── Clearances to report: a moving frame against an object's face along an axis.
+[clearances]
+A = { moving = "block_A", obstacle = "stop_A", axis = [1, 0, 0], highlight = ["arm_A", "block_A", "stop_A"] }
+B = { moving = "block_B", obstacle = "stop_B", axis = [1, 0, 0], highlight = ["arm_B", "block_B", "stop_B"] }
