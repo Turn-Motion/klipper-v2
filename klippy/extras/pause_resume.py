@@ -3,12 +3,26 @@
 # Copyright (C) 2019  Eric Callahan <arksine.code@gmail.com>
 #
 # This file may be distributed under the terms of the GNU GPLv3 license.
+#
+# Turn-Motion: offsets changed while paused are kept on RESUME
+# (keep_offsets, default True).  Stock Klipper restores the g-code offsets
+# saved at PAUSE, which undoes a babystep, a tool change or a Z calibration
+# made during the pause - and after a tool change resumes with the new tool
+# at the old tool's offset.  With keep_offsets the saved state takes the
+# current offsets, and the point the nozzle returns to moves by the same
+# amount, so it is the same point of the print in the new offsets.
+#   [pause_resume]
+#   keep_offsets: True
+#   RESUME KEEP_OFFSETS=0   one resume the stock way
+import logging
+import axis_roster
 
 class PauseResume:
     def __init__(self, config):
         self.printer = config.get_printer()
         self.gcode = self.printer.lookup_object('gcode')
         self.recover_velocity = config.getfloat('recover_velocity', 50.)
+        self.keep_offsets = config.getboolean('keep_offsets', True)
         self.v_sd = None
         self.is_paused = False
         self.sd_paused = False
@@ -79,11 +93,36 @@ class PauseResume:
             gcmd.respond_info("Print is not paused, resume aborted")
             return
         velocity = gcmd.get_float('VELOCITY', self.recover_velocity)
+        if gcmd.get_int('KEEP_OFFSETS', int(self.keep_offsets)):
+            self._keep_offsets(gcmd)
         self.gcode.run_script_from_command(
             "RESTORE_GCODE_STATE NAME=PAUSE_STATE MOVE=1 MOVE_SPEED=%.4f"
             % (velocity))
         self.send_resume_command()
         self.is_paused = False
+    def _keep_offsets(self, gcmd):
+        """Carry the offset changes made while paused into PAUSE_STATE."""
+        gcode_move = self.printer.lookup_object('gcode_move')
+        state = gcode_move.saved_states.get('PAUSE_STATE')
+        if state is None:
+            return
+        # Every kinematic axis (X Y Z A B, and R where fitted); the E offset
+        # is left as stock.
+        names = axis_roster.get_axis_names(self.printer).upper()
+        n = min(len(names), len(state['homing_position']) - 1)
+        delta = [gcode_move.homing_position[i] - state['homing_position'][i]
+                 for i in range(n)]
+        if not any(abs(d) > 1e-9 for d in delta):
+            return
+        for i, d in enumerate(delta):
+            state['homing_position'][i] += d
+            state['base_position'][i] += d
+            state['last_position'][i] += d
+        msg = ("RESUME: keeping the offset changes made while paused: %s"
+               % " ".join("%s%+.3f" % (a, d)
+                          for a, d in zip(names, delta) if abs(d) > 1e-9))
+        logging.info(msg)
+        gcmd.respond_info(msg)
     cmd_CLEAR_PAUSE_help = (
         "Clears the current paused state without resuming the print")
     def cmd_CLEAR_PAUSE(self, gcmd):
