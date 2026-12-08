@@ -370,9 +370,14 @@ class PrintJournal:
                         tool.last_z_result, 6)}
         return None
 
-    def _probe_result(self, epos):
-        if self.stack:
-            self.stack[-1]['probes'].append(_r(list(epos)[:3], 6))
+    def _probe_result(self, results):
+        # Upstream sends a list of ProbeResult; the journal keeps the toolhead
+        # position at the trigger (test_x/y/z), as the v3 fork logged it.
+        if not self.stack:
+            return
+        for res in results:
+            self.stack[-1]['probes'].append(
+                _r([res.test_x, res.test_y, res.test_z], 6))
 
     def _home_result(self, result):
         self.write(dict(self.context(), ev='home', **result))

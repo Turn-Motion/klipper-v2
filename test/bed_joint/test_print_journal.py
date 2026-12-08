@@ -16,7 +16,7 @@ _KLIPPY = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..',
 sys.path.insert(0, _KLIPPY)
 try:
     import gcode as klipper_gcode                             # noqa: E402
-    from extras import gcode_move, print_journal               # noqa: E402
+    from extras import gcode_move, manual_probe, print_journal  # noqa: E402
 finally:
     sys.path.remove(_KLIPPY)
 
@@ -126,7 +126,9 @@ class Probe:
 
     def probe(self, gcmd):
         z = self.next.pop(0)
-        self.printer.send_event("probe:update_results", [300., 170., z])
+        # as upstream's probe.py: a list of ProbeResult (z_offset 0 here)
+        self.printer.send_event("probe:update_results", [
+            manual_probe.create_probe_result([300., 170., z])])
         self.last_z_result = z
 
 
