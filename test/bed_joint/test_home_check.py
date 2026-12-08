@@ -131,6 +131,8 @@ class Gcode:
     def run_script_from_command(self, script):
         """G28 of X/Y: the coordinates become physical again."""
         self.scripts.append(script)
+        if not script.startswith('G28'):
+            return                  # SAVE/RESTORE_DUAL_CARRIAGE_STATE
         th = self.toolhead
         self.scripts.append(('bed at G28', th.get_position()[2:5]))
         for word in script.split()[1:]:
@@ -377,6 +379,22 @@ class RehomeXYTest(unittest.TestCase):
         self.assertEqual(printer.gcode.scripts[1][1], [350., 400., 350.])
         self.assertEqual(th.physical[:5], [210., 140., 92., 400., 92.])
 
+    def test_dual_carriage_state_is_restored(self):
+        # G28 X ends with carriage 0 active whatever was printing: the
+        # active carriage (T1's, say) must be put back before moving back.
+        printer, check, _ = make()
+        printer.toolhead.kin.dc_module = object()
+        check.cmd_REHOME_XY(Gcmd(printer.gcode))
+        cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
+        self.assertEqual(cmds, [
+            'SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy', 'G28 X Y',
+            'RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0'])
+        # Y alone does not touch the carriages
+        printer.gcode.scripts = []
+        check.cmd_REHOME_XY(Gcmd(printer.gcode, AXES='Y'))
+        cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
+        self.assertEqual(cmds, ['G28 Y'])
+
     def test_refuses_unhomed_and_bad_axes(self):
         printer, check, _ = make()
         printer.toolhead.homed = 'xy'
@@ -429,7 +447,7 @@ class RehomeTest(unittest.TestCase):
     def test_motors_off_forgets(self):
         printer, check, rails = make()
         self.home(printer, rails[0], 500, -33.55)
-        printer.send_event("stepper_enable:motor_off", 0.)
+        printer.send_event("stepper_enable:motor_off")   # upstream: no argument
         self.home(printer, rails[0], 900, -33.55)
         self.assertEqual(self.results(printer), [])
 

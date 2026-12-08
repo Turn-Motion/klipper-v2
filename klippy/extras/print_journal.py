@@ -382,7 +382,8 @@ class PrintJournal:
     def _home_result(self, result):
         self.write(dict(self.context(), ev='home', **result))
 
-    def _motor_off(self, print_time):
+    def _motor_off(self, *args):
+        # upstream sends no argument (the v3 fork sent print_time)
         self.write(dict(self.context(), ev='motors_off'))
 
     def _shutdown(self):

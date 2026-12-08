@@ -14,7 +14,6 @@
 #   [pause_resume]
 #   keep_offsets: True
 #   RESUME KEEP_OFFSETS=0   one resume the stock way
-import logging
 import axis_roster
 
 class PauseResume:
@@ -121,7 +120,6 @@ class PauseResume:
         msg = ("RESUME: keeping the offset changes made while paused: %s"
                % " ".join("%s%+.3f" % (a, d)
                           for a, d in zip(names, delta) if abs(d) > 1e-9))
-        logging.info(msg)
         gcmd.respond_info(msg)
     cmd_CLEAR_PAUSE_help = (
         "Clears the current paused state without resuming the print")

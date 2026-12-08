@@ -127,7 +127,8 @@ class HomeCheck:
         return text + ": under a full step, switch repeatability"
 
     # ---------------------------------------------------- re-home shift
-    def _handle_motor_off(self, print_time):
+    def _handle_motor_off(self, *args):
+        # upstream sends no argument (the v3 fork sent print_time)
         self.homed.clear()
         self.pre_home.clear()
 
@@ -339,8 +340,19 @@ class HomeCheck:
         for i, _ in bed:
             park[i] = max(start[i], self.park_bed)
         toolhead.manual_move(park, self.bed_speed)
-        self.printer.lookup_object('gcode').run_script_from_command(
-            "G28 " + " ".join(axes))
+        # G28 X homes both carriages and always ends with carriage 0 active
+        # (idex_modes), even when T1 was printing: put the active carriage
+        # back, or T1 would carry on with T0's carriage.
+        gcode = self.printer.lookup_object('gcode')
+        dual = (getattr(toolhead.get_kinematics(), 'dc_module', None)
+                is not None and 'X' in axes)
+        if dual:
+            gcode.run_script_from_command(
+                "SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy")
+        gcode.run_script_from_command("G28 " + " ".join(axes))
+        if dual:
+            gcode.run_script_from_command(
+                "RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0")
         # Back: X/Y first with the bed down, then the bed up (z_tilt order).
         back = [None] * n
         back[0], back[1] = start[0], start[1]
