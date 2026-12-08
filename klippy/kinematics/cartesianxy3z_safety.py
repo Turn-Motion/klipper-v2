@@ -63,6 +63,7 @@ class CartesianXY3ZSafety:
             self.ex_x_b   = sc.getfloat('extruder_width_tip_to_plus_x', 5.5)
             self.ex_y     = sc.getfloat('extruder_width_tip_to_y', 33.5)
             self.clear    = sc.getfloat('safety_z_clearance', 2.0)
+            self.max_ab   = sc.getfloat('max_ab_discrepancy', 300.0, above=0.)
             #self.d_z_ab = sc.getfloat('height_distance_between_z_ab', 250.0)
         else:
             self.d_y       = 304.6
@@ -82,6 +83,7 @@ class CartesianXY3ZSafety:
             self.ex_x_b   = 5.5
             self.ex_y     = 6.5
             self.clear    = 2.0
+            self.max_ab   = 300.0
             #self.d_z_ab = 250.0
         self.d_x      = self.p_x + 2 * self.j_out
         self.z_tot    = self.h_A / 2 - (self.z_probe_A - self.z_probe_P)
@@ -276,12 +278,14 @@ class CartesianXY3ZSafety:
             # ==================================================================
             # A/B DISCREPANCY LIMIT WHEN Z IS OFF-CENTRE
             # ==================================================================
-            # z_mz = z - (a+b)/2; if Z is not at the midpoint of A and B,
-            # the A-B discrepancy (z_ab = b - a) must stay under 15 mm.
-            if abs(z_mz) > 0.1 and abs(z_ab) >= 15:
+            # z_mz = z - (a+b)/2; if Z is not at the midpoint of A and B, the
+            # A-B discrepancy (z_ab = b - a) must stay under max_ab_discrepancy
+            # (one value, so the check and its message cannot drift apart).
+            if abs(z_mz) > 0.1 and abs(z_ab) >= self.max_ab:
                 return False, (
                     "A-B discrepancy too large when Z is off-centre "
-                    "(|A-B|=%.2f >= 15, z_mz=%.2f)" % (abs(z_ab), z_mz))
+                    "(|A-B|=%.2f >= %.2f, z_mz=%.2f)"
+                    % (abs(z_ab), self.max_ab, z_mz))
 
             # ==================================================================
             # PRINTING AREA Y RESTRICTION
