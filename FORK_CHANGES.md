@@ -236,10 +236,11 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 | `test/test_safety_checks.py` | **fork-only** | `[CartesianXY3ZSafety]`'s `check_move`, against `printer.cfg`'s own values: the A/B coupling and gap, the rail limits, the nozzle/bed collision, the A/B rail keep-out in Y, that the midpoint of a move is sampled and not only its ends, and that `max_ab_discrepancy` admits the calibration's +-15 degree poses at 300 mm while refusing them at the old 15.  It exists because every config in the tree disables the module, so nothing else runs a single one of those checks |
 | `test/test_uv_derived.py` | **fork-only** | the derived carriage equations against `test/reference`, with the compiled C solver required |
 | `test/test_tool_changer.py` | **fork-only** | real tool changes through the real g-code dispatcher, `gcode_move` and `PrinterHoming` (only the rails are faked, by the test's `kin.home`): that offsets are applied as a difference and so leave babysteps and `z_tilt` corrections intact, that three carriages work (where `CARRIAGE=0\|1` stops resolving), that the carriage is re-asserted after a full `G28`, after a `G28 X Y`, after a bare `home_axes()` call with no command in front of it - the `REHOME_XY` path - and when the extruder already matches, that the bed is lifted by an equal delta before anything moves sideways, and that a roster which cannot be right is refused at startup.  Every one of those has been checked by breaking the module and watching the test fail |
-| `sim/verify-axes.sh` | **fork-only** | one build, every unit suite (`test/bed_joint/` included, looped so a new one needs no edit here) and six batch profiles: the gate for every flavour |
+| `sim/verify-axes.sh` | **fork-only** | one build, every unit suite (`test/bed_joint/` included, looped so a new one needs no edit here) and seven batch profiles: the gate for every flavour |
 | `sim/compare_moves.py` | **fork-only** | diffs two `[move_capture]` captures move by move |
-| `sim/printer.sim.rotary.cfg`, `sim/printer.sim.uvderived.cfg` | **fork-only** | thin overlays that `[include]` the baseline profile and override only what differs |
+| `sim/printer.sim.rotary.cfg`, `sim/printer.sim.uvderived.cfg`, `sim/printer.sim.gantry.cfg` | **fork-only** | thin overlays that `[include]` the baseline profile and override only what differs.  The gantry profile is three tools on two gantries - three carriages on X, two on Y - and is the only place the real `idex_modes` runs past the stock two-carriage case |
 | `gcode/bed_pose_smoke.gcode`, `gcode/rotary_smoke.gcode` | **fork-only** | motion exercises for the batch-mode runs |
+| `gcode/gantry_tool_check.gcode` | **fork-only** | three tools on two gantries against the real modules: a tool selected on two axes at once, the gantry the incoming tool rides on left alone, and a mid-file `G28` after which **both** of the active tool's carriages are active again |
 | `gcode/tool_change_check.gcode` | **fork-only** | real tool changes against the real `[dual_carriage]` module, rails and limits: a move legal only for the second carriage, a `G28` in the middle of the file that must leave the active tool's carriage active, and the clearance lift skipped when the bed is at the end of its travel straight after homing |
 | `test/bed_joint/test_command.py`, `test_fit.py`, `test_geometry.py`, `test_machine_toml.py`, `test_plan.py`, `test_report.py`, `test_verify.py`, `fakes.py`, `support.py`, `*.toml` | **fork-only** | `BED_JOINT_CALIBRATE` end to end against a simulated machine, through upstream's real `SampleAveragingHelper` and `DescendToEndstopHelper` (only the pin and homing are faked).  The fake probe has a non-zero `z_offset`, so reading `bed_z` instead of `test_z` fails a test |
 | `scripts/curve_timing.py`, `scripts/curve_timing_verify.py` | **fork-only** | a dependency-free copy of the planner's move timing (move distance as the largest distance group, the vertical speed limits, junction velocities, lookahead, trapezoids) for optimisers that cannot run Klipper.  `curve_timing_verify.py emit` writes a test G-code; batch klippy with `[move_capture]` runs it; `check` diffs every move.  **Re-run it after any upstream lookahead/toolhead change** - it is a copy, so it drifts silently |
@@ -254,7 +255,9 @@ compiled solver (and only when `REQUIRE_C_SOLVER=1`).
 
 | File | Change | Why |
 |------|--------|-----|
-| `klippy/extras/tool_changer.py` | **fork-only**: `[tool_changer]` plus a `[tool <name>]` section per tool.  Offsets are stored **absolute** against a reference tool and applied as `incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form.  Carriages are addressed **by name**.  The active tool is state the module holds, reported - never silently corrected - when it disagrees with the selected extruder.  The active tool's carriage is re-asserted on **`homing:home_axes_end`** - not by wrapping the `G28` command, which would miss `REHOME_XY` and lose to `[homing_override]`.  Config-time validation: the carriage and extruder exist, no two tools share either, the offset has at most one entry per kinematic axis and at least one per axis up to and including the last bed axis (entries past that are zero, so appending an axis to the roster does not invalidate every tool, while a forgotten bed value is refused rather than read as zero; padded tools are named at startup), the bed-axis entries are equal, and the park position is on the carriage's rail | a macro table of relative pairwise offsets needs *N*(*N*-1) entries and drifts when one is wrong; an absolute `SET_GCODE_OFFSET Z=` discards babysteps and `z_tilt` corrections; `SET_DUAL_CARRIAGE CARRIAGE=0\|1` stops resolving once a third carriage exists; homing leaves the carriage it homed last active, so a `G28` mid-print would hand the rest of the file to the wrong nozzle |
+| `klippy/kinematics/axis_kinematics.py` (carriages) | `[dual_carriage]` **or** `[dual_carriage <name>]` sections: `dual_carriage_axes` and `dc_rails` are lists where upstream has one axis and one rail, so carriages may share an axis and cover several axes.  `calc_position`, `set_position`, `get_steppers` and the homing dispatch all loop | a third tool on its own gantry needs its own X carriage **and** its own Y; a single scalar axis cannot say that |
+| `klippy/kinematics/idex_modes.py` | the active-carriage bookkeeping is keyed by axis rather than indexed into a fixed `[False] * 3`, and the axis letter in two error paths comes from `axis_roster` instead of indexing a literal `'xyz'` | this fork's roster decides how many axes there are and in what order, so a literal index is wrong by construction |
+| `klippy/extras/tool_changer.py` | **fork-only**: `[tool_changer]` plus a `[tool <name>]` section per tool.  `carriage` and `park` are **lists**, one entry per axis the tool rides on; every one of them is activated on a change and re-asserted after a home.  Offsets are stored **absolute** against a reference tool and applied as `incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form.  Carriages are addressed **by name**.  The active tool is state the module holds, reported - never silently corrected - when it disagrees with the selected extruder.  The active tool's carriage is re-asserted on **`homing:home_axes_end`** - not by wrapping the `G28` command, which would miss `REHOME_XY` and lose to `[homing_override]`.  Config-time validation: the carriage and extruder exist, no two tools share an extruder, a shared carriage is parked at one agreed position, no two tools have identical carriages and no tool has two carriages on one axis, the offset has at most one entry per kinematic axis and at least one per axis up to and including the last bed axis (entries past that are zero, so appending an axis to the roster does not invalidate every tool, while a forgotten bed value is refused rather than read as zero; padded tools are named at startup), the bed-axis entries are equal, and the park position is on the carriage's rail | a macro table of relative pairwise offsets needs *N*(*N*-1) entries and drifts when one is wrong; an absolute `SET_GCODE_OFFSET Z=` discards babysteps and `z_tilt` corrections; `SET_DUAL_CARRIAGE CARRIAGE=0\|1` stops resolving once a third carriage exists; homing leaves the carriage it homed last active, so a `G28` mid-print would hand the rest of the file to the wrong nozzle |
 | `printers/turn-v4/printer.cfg`, `sim/printer.sim.cfg` | the `T0`/`T1` macros are one line each over `TOOL_CHANGE`; the roster moved into `[tool_changer]`.  **T1's offset is `0, -6, 0.4, 0.4, 0.4`**, from the machine's live `[print_journal] tool_offset_extruder1`; the old macros carried 0.8 | the old value was stale, and the bed entries have to be equal or a tool change tilts the plate |
 
 Three rules in that module are not preferences:
@@ -273,12 +276,28 @@ Three rules in that module are not preferences:
   carriage; it makes no move. Where the tool has to come back to a
   position as well, that is the caller's job.
 
-`[tool_changer]`'s own roster has no size limit, but the kinematics take
-a single `[dual_carriage]` section, so two tools per axis is the most
-that can be configured today. A third needs the carriage roster in
-`axis_kinematics.py` generalised the way `generic_cartesian.py` already
-loads its `[carriage ...]` sections; `idex_modes.DualCarriages` is
-already list-shaped and needs no change.
+`[tool_changer]`'s roster has no size limit, and neither has the
+carriage roster: a machine may declare the stock unnamed
+`[dual_carriage]` or a `[dual_carriage <name>]` section per carriage,
+several on one axis and on more than one axis. A tool then names one
+carriage per axis it rides on, so a third tool on its own gantry - its
+own X *and* its own Y - is configuration rather than a code change.
+`sim/printer.sim.gantry.cfg` is that machine, and it is the only place
+the real `idex_modes` wiring runs with more than two carriages.
+
+Three carriages on one axis do **not** all pair with each other. A
+`[dual_carriage]` group is a pair that can collide, with
+`safe_distance` between them; the first carriage declared on an axis
+pairs with that axis's own rail, and any further one is its own group
+with no partner, because it rides on a different gantry. Whether it can
+reach the others is `safe_distance`'s job, and 0 means it cannot -
+upstream's `get_kin_range` already skips the clearance arithmetic for a
+falsy `safe_dist`, so no new option was needed. An earlier note here
+said `DualCarriages` was already list-shaped and needed no change; that
+was wrong for three carriages on one axis, where passing the same rail
+as primary twice collides in the `dc_rails` dict keyed by rail name.
+Declaring the extra carriage as its own partnerless group avoids that
+without touching the dict.
 
 ## 5. Intentional behaviour differences from upstream
 

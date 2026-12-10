@@ -75,14 +75,24 @@ class Tool:
         if not self.name:
             raise config.error("Section '%s' has no tool name"
                                % (self.full_name,))
-        self.carriage_name = config.get('carriage', None)
+        # A tool on its own gantry has a carriage on more than one
+        # axis - its own X and its own Y - so both options are lists,
+        # in the same order.  A single value is a list of one.
+        self.carriage_names = config.getlist('carriage', None)
         self.extruder_name = config.get('extruder')
-        self.park = config.getfloat('park', None)
-        if self.carriage_name is not None and self.park is None:
+        self.parks = config.getfloatlist('park', None)
+        if self.carriage_names and not self.parks:
             raise config.error(
-                "[%s] rides on carriage '%s', so it needs a 'park' position:"
+                "[%s] rides on carriage %s, so it needs a 'park' position:"
                 " where that carriage waits while another tool is printing."
-                % (self.full_name, self.carriage_name))
+                % (self.full_name, ', '.join(self.carriage_names)))
+        if self.carriage_names and \
+                len(self.parks) != len(self.carriage_names):
+            raise config.error(
+                "[%s] names %d carriages (%s) but %d park position(s)."
+                " Each carriage needs its own park, in the same order."
+                % (self.full_name, len(self.carriage_names),
+                   ', '.join(self.carriage_names), len(self.parks)))
         # Offsets are stored absolute, against the reference tool.  The
         # length is checked against the axis count at connect time,
         # because the kinematics do not exist yet.  An offset may stop
@@ -94,9 +104,21 @@ class Tool:
             value = config.getfloat(option, None)
             if value is not None:
                 self.retraction.append((param, value))
-        # Filled in at connect time
-        self.dc_rail = None
-        self.axis = None
+        # Filled in at connect time, one entry per carriage
+        self.dc_rails = []
+        self.axes = []
+
+    def carriages(self):
+        # (carriage name, park position, wrapper, axis) per carriage
+        return list(zip(self.carriage_names or [], self.parks or [],
+                        self.dc_rails, self.axes))
+
+    def describe_carriages(self):
+        return ', '.join(self.carriage_names or []) or 'none'
+
+    def is_asserted(self):
+        # Every carriage this tool rides on is the active one on its axis
+        return all([dc.is_active() for dc in self.dc_rails])
 
     def get_offset(self, axis_count):
         # Missing trailing axes are zero.  A tool's nozzle sits at an
@@ -189,6 +211,7 @@ class ToolChanger:
         self._enable_lines = set(stepper_enable.enable_lines.keys())
         seen_carriages = {}
         seen_extruders = {}
+        seen_rosters = {}
         for name in self.order:
             tool = self.tools[name]
             if self.printer.lookup_object(tool.extruder_name, None) is None:
@@ -202,6 +225,19 @@ class ToolChanger:
                     " needs its own." % (other, tool.full_name,
                                          tool.extruder_name))
             seen_extruders[tool.extruder_name] = tool.full_name
+            # Two tools with the same carriages on the same axes are
+            # indistinguishable: selecting either would do the same
+            # thing, and the one the module thinks is loaded would be a
+            # coin toss.
+            fingerprint = frozenset(tool.carriage_names or [])
+            if fingerprint:
+                other = seen_rosters.get(fingerprint)
+                if other is not None:
+                    raise config_error(
+                        "[%s] and [%s] ride on exactly the same carriages"
+                        " (%s), so nothing tells them apart."
+                        % (other, tool.full_name, tool.describe_carriages()))
+                seen_rosters[fingerprint] = tool.full_name
             if tool.offset is not None \
                     and len(tool.offset) > self.axis_count:
                 raise config_error(
@@ -258,36 +294,53 @@ class ToolChanger:
                 raise config_error(
                     "[%s] sets retraction, which needs a"
                     " [firmware_retraction] section" % (tool.full_name,))
-            if tool.carriage_name is None:
+            if not tool.carriage_names:
                 continue
             if self.dc_module is None:
                 raise config_error(
-                    "[%s] names carriage '%s', but this machine has no"
-                    " [dual_carriage]" % (tool.full_name, tool.carriage_name))
-            dc_rail = self.dc_module.dc_rails.get(tool.carriage_name)
-            if dc_rail is None:
-                raise config_error(
-                    "[%s] names carriage '%s', which does not exist."
-                    " Configured carriages: %s"
-                    % (tool.full_name, tool.carriage_name,
-                       ', '.join(self.dc_module.dc_rails.keys())))
-            other = seen_carriages.get(tool.carriage_name)
-            if other is not None:
-                raise config_error(
-                    "[%s] and [%s] both name carriage '%s'.  Each tool"
-                    " needs its own." % (other, tool.full_name,
-                                         tool.carriage_name))
-            seen_carriages[tool.carriage_name] = tool.full_name
-            tool.dc_rail = dc_rail
-            tool.axis = dc_rail.axis
-            rail = dc_rail.rail
-            if not (rail.position_min <= tool.park <= rail.position_max):
-                raise config_error(
-                    "[%s] park: %.3f is outside carriage '%s' travel"
-                    " (%.3f to %.3f)" % (tool.full_name, tool.park,
-                                         tool.carriage_name,
-                                         rail.position_min,
-                                         rail.position_max))
+                    "[%s] names carriage %s, but this machine has no"
+                    " [dual_carriage]"
+                    % (tool.full_name, tool.describe_carriages()))
+            tool.dc_rails, tool.axes = [], []
+            for cname, park in zip(tool.carriage_names, tool.parks):
+                dc_rail = self.dc_module.dc_rails.get(cname)
+                if dc_rail is None:
+                    raise config_error(
+                        "[%s] names carriage '%s', which does not exist."
+                        " Configured carriages: %s"
+                        % (tool.full_name, cname,
+                           ', '.join(self.dc_module.dc_rails.keys())))
+                # Two tools MAY share a carriage: two nozzles on one
+                # gantry share that gantry's Y.  What they must agree on
+                # is where it parks, or selecting a third tool would
+                # move the same carriage to two different places.
+                other, other_park = seen_carriages.get(cname, (None, None))
+                if other is not None and round(other_park - park, 6) != 0.:
+                    raise config_error(
+                        "[%s] and [%s] share carriage '%s' but park it at"
+                        " %.3f and %.3f.  A shared carriage has one park"
+                        " position." % (other, tool.full_name, cname,
+                                        other_park, park))
+                seen_carriages[cname] = (tool.full_name, park)
+                if dc_rail.axis in tool.axes:
+                    # Two carriages on one axis cannot both carry one
+                    # nozzle, and selecting the tool would activate one
+                    # and then immediately replace it with the other.
+                    raise config_error(
+                        "[%s] names two carriages on the %s axis (%s)."
+                        " A tool has at most one carriage per axis."
+                        % (tool.full_name,
+                           axis_names[dc_rail.axis].upper(),
+                           tool.describe_carriages()))
+                tool.dc_rails.append(dc_rail)
+                tool.axes.append(dc_rail.axis)
+                rail = dc_rail.rail
+                if not (rail.position_min <= park <= rail.position_max):
+                    raise config_error(
+                        "[%s] park: %.3f is outside carriage '%s' travel"
+                        " (%.3f to %.3f)"
+                        % (tool.full_name, park, cname,
+                           rail.position_min, rail.position_max))
 
     def _handle_ready(self):
         # Work out which tool the machine booted into, rather than
@@ -298,7 +351,7 @@ class ToolChanger:
         extruder_name = toolhead.get_extruder().get_name()
         booted = [t for t in [self.tools[n] for n in self.order]
                   if t.extruder_name == extruder_name
-                  and (t.dc_rail is None or t.dc_rail.is_active())]
+                  and t.is_asserted()]
         if len(booted) == 1:
             self.applied_tool = booted[0]
         else:
@@ -320,23 +373,25 @@ class ToolChanger:
         # PrinterHoming.home_axes() never reaches the command, and a
         # machine with [homing_override] replaces the command outright.
         tool = self.applied_tool
-        if tool is None or tool.dc_rail is None:
+        if tool is None or not tool.dc_rails:
             return
-        if tool.dc_rail.is_active():
+        if tool.is_asserted():
             return
         self.gcode.respond_info(
             "tool_changer: homing left another carriage active; restoring"
             " %s" % (tool.name,))
         logging.info("tool_changer: restored %s carriage %s after homing",
-                     tool.name, tool.carriage_name)
+                     tool.name, tool.describe_carriages())
         self._activate_carriage(tool)
 
     # Actions.  Everything that changes machine state goes through the
     # documented g-code interface, so that a tool change reads the same
     # in the console and in the journal as one typed by hand.
     def _activate_carriage(self, tool):
-        self.gcode.run_script_from_command(
-            "SET_DUAL_CARRIAGE CARRIAGE=%s" % (tool.carriage_name,))
+        # Every carriage the tool rides on, on every axis it covers.
+        for cname in tool.carriage_names or []:
+            self.gcode.run_script_from_command(
+                "SET_DUAL_CARRIAGE CARRIAGE=%s" % (cname,))
 
     def _lift_bed(self):
         # Take the bed away from the nozzles before anything moves
@@ -367,29 +422,44 @@ class ToolChanger:
         toolhead.manual_move(coord, self.clearance_speed)
 
     def _park_others(self, target):
-        # Move every other carriage that shares the target's axis out of
-        # the way, each to its own park position.
-        if target.dc_rail is None:
+        # Move every other carriage that shares an axis with the target
+        # out of the way, each to its own park position.  A tool on its
+        # own gantry covers more than one axis, so this parks a carriage
+        # per axis rather than one per tool.
+        if not target.dc_rails:
             return
         axis_names = self._axis_names()
         homed = self._homed_axes()
         toolhead = self.printer.lookup_object('toolhead')
+        parked = set()
         for name in self.order:
             tool = self.tools[name]
-            if tool is target or tool.dc_rail is None:
+            if tool is target:
                 continue
-            if tool.axis != target.axis:
-                continue
-            if axis_names[tool.axis] not in homed:
-                self.gcode.respond_info(
-                    "tool_changer: %s is not homed, so %s was selected"
-                    " without parking %s"
-                    % (axis_names[tool.axis].upper(), target.name, tool.name))
-                continue
-            self._activate_carriage(tool)
-            coord = [None] * self.axis_count
-            coord[tool.axis] = tool.park
-            toolhead.manual_move(coord, self.park_speed)
+            for cname, park, dc_rail, axis in tool.carriages():
+                if axis not in target.axes:
+                    continue
+                if cname in (target.carriage_names or []):
+                    # The target rides on this carriage too - two
+                    # nozzles on one gantry share its Y.  Parking it
+                    # would move the tool being selected.
+                    continue
+                if cname in parked:
+                    # Shared with a tool already parked, and the config
+                    # made both agree on where.
+                    continue
+                parked.add(cname)
+                if axis_names[axis] not in homed:
+                    self.gcode.respond_info(
+                        "tool_changer: %s is not homed, so %s was selected"
+                        " without parking %s"
+                        % (axis_names[axis].upper(), target.name, tool.name))
+                    continue
+                self.gcode.run_script_from_command(
+                    "SET_DUAL_CARRIAGE CARRIAGE=%s" % (cname,))
+                coord = [None] * self.axis_count
+                coord[axis] = park
+                toolhead.manual_move(coord, self.park_speed)
 
     def _apply_offset(self, target):
         # Absolute offsets, applied as the difference from the tool that
@@ -455,8 +525,7 @@ class ToolChanger:
         # or a hand-typed SET_DUAL_CARRIAGE.
         self._lift_bed()
         self._park_others(target)
-        if target.dc_rail is not None:
-            self._activate_carriage(target)
+        self._activate_carriage(target)
         gcode_move = self.printer.lookup_object('gcode_move')
         gcode_move.reset_last_position()
         if extruder_name != target.extruder_name:
@@ -469,7 +538,7 @@ class ToolChanger:
         # which nozzle printed which part of the file.
         logging.info("tool_changer: %s active carriage=%s extruder=%s"
                      " offset=%s",
-                     target.name, target.carriage_name or 'none',
+                     target.name, target.describe_carriages(),
                      target.extruder_name,
                      ','.join(['%.4f' % (v,)
                                for v in target.get_offset(self.axis_count)]))
@@ -487,7 +556,7 @@ class ToolChanger:
             lines.append(
                 " %s %-4s carriage=%-14s extruder=%-10s offset=%s"
                 % ('*' if name == active else ' ', name,
-                   tool.carriage_name or '-', tool.extruder_name,
+                   tool.describe_carriages(), tool.extruder_name,
                    ', '.join(['%.3f' % (v,)
                               for v in tool.get_offset(self.axis_count)])))
         gcmd.respond_info('\n'.join(lines))
@@ -497,7 +566,8 @@ class ToolChanger:
             'tools': list(self.order),
             'active': self.applied_tool.name if self.applied_tool else None,
             'reference': self.reference_name,
-            'carriage': {n: self.tools[n].carriage_name for n in self.order},
+            'carriage': {n: list(self.tools[n].carriage_names or [])
+                         for n in self.order},
             'extruder': {n: self.tools[n].extruder_name for n in self.order},
             'offset': {n: self.tools[n].get_offset(self.axis_count or 0)
                        for n in self.order},

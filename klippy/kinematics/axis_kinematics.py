@@ -122,10 +122,12 @@ class AxisKinematics:
                 'max_%s_velocity' % (axis.name,), max_velocity, above=0.)
             axis.max_accel = config.getfloat(
                 'max_%s_accel' % (axis.name,), max_accel, above=0.)
-        # Optional dual carriage on a planar axis
-        self.dual_carriage_axis = None
+        # Optional extra carriages on the planar axes
+        self.dual_carriage_axes = []
+        self.dc_rails = []
         self.dc_module = None
-        if config.has_section('dual_carriage'):
+        if config.has_section('dual_carriage') \
+                or config.get_prefix_sections('dual_carriage '):
             self._setup_dual_carriage(config)
         # Distance groups: the planar axes share one, every vertical axis
         # gets its own, and a rotary axis gets one unless it is slaved
@@ -156,18 +158,49 @@ class AxisKinematics:
                      " distance_groups=%s", kin_name, self.axis_names,
                      max_z_velocity, max_z_accel, self.distance_groups)
     def _setup_dual_carriage(self, config):
-        dc_config = config.getsection('dual_carriage')
-        dc_axis = dc_config.getchoice('axis', ['x', 'y'])
-        if dc_axis not in self.axis_by_name:
-            raise config.error("dual_carriage axis '%s' is not an axis of the"
-                               " %s kinematics" % (dc_axis, self.kin_name))
-        self.dual_carriage_axis = dc_index = self.axis_by_name[dc_axis].index
-        dc_rail = stepper.LookupMultiRail(dc_config)
-        dc_rail.setup_itersolve('axis_stepper_alloc', dc_index)
-        self.dc_rail = dc_rail
+        # A machine may declare one unnamed [dual_carriage] - the stock
+        # IDEX spelling, kept working - or a [dual_carriage <name>]
+        # section per carriage.  Named sections may share an axis and
+        # may cover more than one axis, which is what a third tool on
+        # its own gantry needs: its own X carriage and its own Y.
+        sections = []
+        if config.has_section('dual_carriage'):
+            sections.append(config.getsection('dual_carriage'))
+        sections += config.get_prefix_sections('dual_carriage ')
+        primary_rails, dual_rails, axes, safe_dist = [], [], [], []
+        paired_axes = set()
+        for dc_config in sections:
+            dc_axis = dc_config.getchoice('axis', ['x', 'y'])
+            if dc_axis not in self.axis_by_name:
+                raise config.error(
+                    "%s axis '%s' is not an axis of the %s kinematics"
+                    % (dc_config.get_name(), dc_axis, self.kin_name))
+            dc_index = self.axis_by_name[dc_axis].index
+            dc_rail = stepper.LookupMultiRail(dc_config)
+            dc_rail.setup_itersolve('axis_stepper_alloc', dc_index)
+            self.dc_rails.append(dc_rail)
+            axes.append(dc_index)
+            safe_dist.append(
+                dc_config.getfloat('safe_distance', None, minval=0.))
+            if dc_index in paired_axes:
+                # A further carriage on an axis that already has one.
+                # It is its own group, with no partner: it rides on a
+                # different gantry, so it shares the axis but cannot
+                # reach the carriages that were paired first.  Whether
+                # it can collide with them is `safe_distance`'s job, and
+                # 0 says it cannot.
+                primary_rails.append(dc_rail)
+                dual_rails.append(None)
+            else:
+                # The first carriage on an axis pairs with that axis's
+                # own rail: same gantry, so they can collide.
+                paired_axes.add(dc_index)
+                primary_rails.append(self.rails[dc_index])
+                dual_rails.append(dc_rail)
+        self.dual_carriage_axes = sorted(paired_axes)
         self.dc_module = idex_modes.DualCarriages(
-            self.printer, [self.rails[dc_index]], [dc_rail], axes=[dc_index],
-            safe_dist=[dc_config.getfloat('safe_distance', None, minval=0.)])
+            self.printer, primary_rails, dual_rails, axes=axes,
+            safe_dist=safe_dist)
     def _build_distance_groups(self, config):
         groups = []
         planar = tuple([axis.index for axis in self.axes
@@ -198,8 +231,8 @@ class AxisKinematics:
     # Stepper and position plumbing
     def get_steppers(self):
         res = [s for rail in self.rails for s in rail.get_steppers()]
-        if self.dc_module is not None:
-            res.extend(self.dc_rail.get_steppers())
+        for dc_rail in self.dc_rails:
+            res.extend(dc_rail.get_steppers())
         if self.derived is not None:
             res.extend(self.derived.get_steppers())
         return res
@@ -214,9 +247,9 @@ class AxisKinematics:
         # outputs, never inputs
         rails = list(self.rails)
         if self.dc_module is not None:
-            dc_index = self.dual_carriage_axis
-            rails[dc_index] = (self.dc_module.get_primary_rail(dc_index)
-                               or self.rails[dc_index])
+            for dc_index in self.dual_carriage_axes:
+                rails[dc_index] = (self.dc_module.get_primary_rail(dc_index)
+                                   or self.rails[dc_index])
         return [stepper_positions[rail.get_name()] for rail in rails]
     def update_limits(self, i, range):
         l, h = self.axes[i].limits
@@ -227,8 +260,8 @@ class AxisKinematics:
     def set_position(self, newpos, homing_axes):
         for rail in self.rails:
             rail.set_position(newpos)
-        if self.dc_module is not None:
-            self.dc_rail.set_position(newpos)
+        for dc_rail in self.dc_rails:
+            dc_rail.set_position(newpos)
         if self.derived is not None:
             self.derived.set_position(newpos)
         for axis_name in homing_axes:
@@ -236,9 +269,9 @@ class AxisKinematics:
             if axis is None:
                 continue
             rail = None
-            if self.dc_module is not None and axis.index == \
-                    self.dual_carriage_axis:
-                rail = self.dc_module.get_primary_rail(self.dual_carriage_axis)
+            if self.dc_module is not None \
+                    and axis.index in self.dual_carriage_axes:
+                rail = self.dc_module.get_primary_rail(axis.index)
             if rail is None:
                 rail = axis.rail
             axis.limits = rail.get_range()
@@ -338,8 +371,8 @@ class AxisKinematics:
                 # No endstop - already usable over its whole range
                 continue
             if (self.dc_module is not None
-                and axis.index == self.dual_carriage_axis):
-                self.dc_module.home(homing_state, self.dual_carriage_axis)
+                    and axis.index in self.dual_carriage_axes):
+                self.dc_module.home(homing_state, axis.index)
             else:
                 self.home_axis(homing_state, axis)
     # Move checking

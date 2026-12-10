@@ -6,6 +6,7 @@
 # This file may be distributed under the terms of the GNU GPLv3 license.
 import collections, logging, math
 import chelper
+import axis_roster
 
 INACTIVE = 'INACTIVE'
 PRIMARY = 'PRIMARY'
@@ -24,10 +25,14 @@ class DualCarriages:
             pc = primary_rails[i]
             safe_dist[i] = min(abs(pc.position_min - dc.position_min),
                                abs(pc.position_max - dc.position_max))
-        activated = [False] * 3
+        # One carriage per axis starts active.  Keyed by axis rather
+        # than indexed into a fixed-length list: this fork's roster can
+        # put a planar axis at any index.
+        activated = {}
         self.primary_rails = []
         for i, c in enumerate(primary_rails):
-            activate, activated[axes[i]] = not activated[axes[i]], True
+            activate = not activated.get(axes[i], False)
+            activated[axes[i]] = True
             dc_rail = DualCarriagesRail(
                     printer, c, dual_rails[i], axes[i], safe_dist[i],
                     active=activate)
@@ -80,6 +85,10 @@ class DualCarriages:
             s.set_stepper_kinematics(sk)
     def get_axes(self):
         return self.axes
+    def _axis_name(self, axis):
+        # The axis letter, from the kinematics' roster.  Never index a
+        # literal 'xyz': this fork's axis count and order are config.
+        return axis_roster.get_axis_names(self.printer)[axis]
     def get_primary_rail(self, axis):
         for dc_rail in self.dc_rails.values():
             if dc_rail.mode == PRIMARY and dc_rail.axis == axis:
@@ -265,7 +274,7 @@ class DualCarriages:
                         "Must activate another carriage as PRIMARY first")
             curtime = self.printer.get_reactor().monotonic()
             kin = self.printer.lookup_object('toolhead').get_kinematics()
-            axis = 'xyz'[dc_rail.axis]
+            axis = self._axis_name(dc_rail.axis)
             if axis not in kin.get_status(curtime)['homed_axes']:
                 raise gcmd.error(
                         "Axis %s must be homed prior to enabling mode=%s" %
@@ -276,7 +285,7 @@ class DualCarriages:
             if active_dcs == [dc_rail]:
                 raise gcmd.error(
                         "Cannot deactivate the only active carriage for axis %s"
-                        % 'XYZ'[dc_rail.axis])
+                        % self._axis_name(dc_rail.axis).upper())
         self.activate_dc_mode(dc_rail, mode)
     cmd_SAVE_DUAL_CARRIAGE_STATE_help = \
             "Save dual carriages modes and positions"

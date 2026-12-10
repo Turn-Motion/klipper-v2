@@ -141,7 +141,8 @@ def build_kin(axis_specs, distance_groups, derived=None):
     kin.distance_groups = distance_groups
     kin.slaved_axes = kin._slaved_axes()
     kin.dc_module = None
-    kin.dual_carriage_axis = None
+    kin.dual_carriage_axes = []
+    kin.dc_rails = []
     kin.safety_module = None
     kin.derived = derived
     kin.is_homing = kin.is_probing = False
@@ -437,7 +438,7 @@ class FakeDCModule(object):
         self.log.append('idex:%d' % (axis,))
 
 
-def home_with(kin, requested, dual_carriage_axis=None):
+def home_with(kin, requested, dual_carriage_axes=None):
     """Run the real _do_home, recording which step ran when."""
     log = []
     kin.printer = RecordingPrinter()
@@ -446,9 +447,11 @@ def home_with(kin, requested, dual_carriage_axis=None):
                    else kin.axes[axis].name))
     kin.home_vertical_axes_together = lambda hs, vertical: log.append(
         'together:' + "".join([a.name for a in vertical]))
-    kin.dual_carriage_axis = dual_carriage_axis
+    # The roster of axes that have extra carriages, not a single axis:
+    # a tool on its own gantry has one on X and one on Y.
+    kin.dual_carriage_axes = list(dual_carriage_axes or [])
     kin.dc_module = None
-    if dual_carriage_axis is not None:
+    if kin.dual_carriage_axes:
         kin.dc_module = FakeDCModule(log)
     kin._do_home(FakeHomingState(requested))
     return log
@@ -488,13 +491,26 @@ ok(log == ['axis:z', 'axis:a'],
 
 # The dual carriage axis is the idex module's to home, because both
 # carriages have to be homed in the right order.
-log = home_with(kin, [0, 1, 2, 3, 4], dual_carriage_axis=0)
+log = home_with(kin, [0, 1, 2, 3, 4], dual_carriage_axes=[0])
 print("    G28 with idex  %s" % (log,))
 ok('idex:0' in log and 'axis:x' not in log,
    "X is handed to the idex module rather than homed directly")
 bed = [i for i, e in enumerate(log) if e in ('axis:z', 'axis:a', 'axis:b')]
 ok(max(bed) < log.index('idex:0'),
    "and the bed is still homed first")
+
+# A tool on its own gantry puts carriages on BOTH planar axes, so the
+# dispatch is per axis, not one chosen axis.
+log = home_with(kin, [0, 1, 2, 3, 4], dual_carriage_axes=[0, 1])
+print("    G28 two-gantry %s" % (log,))
+ok('idex:0' in log and 'idex:1' in log,
+   "X and Y are each handed to the idex module")
+ok('axis:x' not in log and 'axis:y' not in log,
+   "and neither is homed directly behind its back")
+log = home_with(kin, [1], dual_carriage_axes=[0, 1])
+print("    G28 Y          %s" % (log,))
+ok(log == ['idex:1'],
+   "G28 Y homes only Y's carriages (%s)" % (log,))
 
 # An axis with no endstop is skipped rather than failing the G28
 kin_r = build_kin(XY3Z_AXES + [('r', ak.ROTARY, -360., 360.)],

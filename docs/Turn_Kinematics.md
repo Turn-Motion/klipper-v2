@@ -409,7 +409,7 @@ park_speed: 33.3
 carriage: x              # rail name, as SET_DUAL_CARRIAGE takes it
 extruder: extruder
 park: -32.0              # where this carriage waits while idle
-offset: 0, 0, 0, 0, 0    # per kinematic axis; missing ones are zero
+offset: 0, 0, 0, 0, 0    # per kinematic axis; see the padding rule
 retract_length: 2        # optional, needs [firmware_retraction]
 retract_speed: 20
 unretract_extra_length: 0
@@ -420,7 +420,43 @@ unretract_speed: 10
 one line each and call it. `TOOL_LIST` prints the roster, and
 `printer.tool_changer` reports it in status.
 
-Three decisions in that config are worth stating, because a macro
+A tool on its own gantry has a carriage on more than one axis - its own
+X *and* its own Y - so `carriage` and `park` are lists, in the same
+order. Each extra carriage is a `[dual_carriage <name>]` section, and
+`safe_distance` states whether it can reach the others on its axis:
+
+```
+[dual_carriage x1]       # second nozzle on gantry 1
+axis: x
+safe_distance: 50        # shares the gantry with stepper_x: can collide
+
+[dual_carriage x2]       # gantry 2's X
+axis: x
+safe_distance: 0         # a different gantry: cannot collide in X
+
+[dual_carriage y2]       # gantry 2's Y
+axis: y
+safe_distance: 20        # the two gantries share the Y rail
+
+[tool T1]
+carriage: dual_carriage, y    # T0 and T1 share gantry 1's Y
+park: 654.5, -95.0
+
+[tool T2]
+carriage: x2, y2              # a whole second gantry
+park: -33.0, 279.0
+```
+
+Two tools **may** share a carriage - two nozzles on one gantry share
+that gantry's Y - and then they have to agree on where it parks, or
+selecting a third tool would move the same carriage to two places.
+`[tool_changer]` refuses a disagreement, refuses two tools whose
+carriages are identical (nothing would tell them apart), and refuses one
+tool with two carriages on the same axis. Selecting a tool never parks a
+carriage the incoming tool itself rides on: that would drag the gantry
+it is arriving on.
+
+Four decisions in that config are worth stating, because a macro
 written the obvious way gets each of them wrong:
 
 **Offsets are absolute and applied as a difference.** Each tool's
@@ -474,9 +510,12 @@ whichever extruder is selected. The two can disagree - a bare
 arithmetic has to follow the tool. A disagreement is reported, never
 silently corrected.
 
-The module also re-asserts the active tool's carriage after every home,
-because homing leaves the carriage it homed last active; without that, a
-`G28` mid-print hands the rest of the file to the wrong nozzle. It
+The module also re-asserts **every** carriage of the active tool after
+each home,
+because homing leaves the carriage it homed last active on each axis it
+homed; without that, a `G28` mid-print hands the rest of the file to the
+wrong nozzle. Homing one axis knocks a two-axis tool off only that axis,
+so the check is on all of its carriages, not the first. It
 listens for `homing:home_axes_end`, which `PrinterHoming.home_axes()`
 sends, rather than wrapping the `G28` command. Wrapping the command
 would miss two things: `REHOME_XY` and anything else that re-homes

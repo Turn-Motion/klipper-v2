@@ -53,7 +53,7 @@ find /klipper/scripts -name "*.sh" -exec sed -i 's/\r//' {} + 2>/dev/null || tru
 sed -i 's/\r//' /klipper/Makefile 2>/dev/null || true
 
 echo "============================================================"
-echo " [1/9] clean build tree"
+echo " [1/10] clean build tree"
 echo "============================================================"
 # c_helper.so is NOT built by make - klippy compiles it lazily on first
 # start.  Removing it forces a fresh compile below, which is what actually
@@ -65,7 +65,7 @@ echo "--> clean OK"
 
 echo
 echo "============================================================"
-echo " [2/9] building Linux host MCU (out/klipper.elf + .dict)"
+echo " [2/10] building Linux host MCU (out/klipper.elf + .dict)"
 echo "============================================================"
 cp /klipper/sim/linux-mcu.config /klipper/.config
 make olddefconfig CROSS_PREFIX= CC=gcc >/dev/null 2>&1
@@ -81,7 +81,7 @@ echo "--> Linux MCU OK"
 
 echo
 echo "============================================================"
-echo " [3/9] unit tests"
+echo " [3/10] unit tests"
 echo "============================================================"
 echo "--- test_axis_motion.py (roster, distance groups, move checking) ---"
 python /klipper/test/test_axis_motion.py || fail "test_axis_motion.py"
@@ -126,7 +126,7 @@ run_profile () {
     local label="$1" cfg="$2" gcode="$3" step="$4"
     echo
     echo "============================================================"
-    echo " [$step/9] klippy batch: $label"
+    echo " [$step/10] klippy batch: $label"
     echo "        config: $cfg"
     echo "        gcode : $gcode"
     echo "============================================================"
@@ -204,6 +204,9 @@ run_profile "rotrav" /klipper/sim/printer.sim.rotary.cfg \
 # after a mid-file G28, judged against the real rails rather than fakes.
 run_profile "toolchange" /klipper/sim/printer.sim.cfg \
             /klipper/gcode/tool_change_check.gcode 9
+
+run_profile "gantry" /klipper/sim/printer.sim.gantry.cfg \
+            /klipper/gcode/gantry_tool_check.gcode 10
 
 echo
 echo "--- derived carriage positions (uvderived only) ---"
@@ -296,6 +299,45 @@ print("three changes with the measured offsets, and T1 survived the G28")
 TCPY
 
 echo
+echo "--- three tools on two gantries (gantry only) ---"
+grep -E "^tool_changer: " /tmp/klippy_gantry.log \
+    || fail "gantry: no tool_changer report - no change ever ran"
+# gantry_tool_check.gcode runs T0, T1, T2, a mid-file G28 and then T0.
+# T2 is the case this profile exists for: a tool whose carriages are on
+# two different axes, which has to be selected on both and put back on
+# both after the G28.
+python - <<'GPY' || fail "gantry: wrong tool changes"
+import sys
+lines = [l.split('tool_changer: ', 1)[1].strip()
+         for l in open('/tmp/klippy_gantry.log')
+         if l.startswith('tool_changer: ')]
+for l in lines:
+    print("  " + l)
+changes = [l for l in lines if ' active ' in l]
+want = [
+    "T0 active carriage=x, y extruder=extruder"
+    " offset=0.0000,0.0000,0.0000,0.0000,0.0000",
+    "T1 active carriage=dual_carriage, y extruder=extruder1"
+    " offset=0.0000,-6.0000,0.4000,0.4000,0.4000",
+    "T2 active carriage=x2, y2 extruder=extruder2"
+    " offset=0.3000,-12.0000,0.9000,0.9000,0.9000",
+    "T0 active carriage=x, y extruder=extruder"
+    " offset=0.0000,0.0000,0.0000,0.0000,0.0000",
+]
+if changes != want:
+    sys.exit("change lines:\n  got  %s\n  want %s"
+             % ("\n       ".join(changes), "\n       ".join(want)))
+restored = [l for l in lines if l.startswith('restored ')]
+if len(restored) != 1:
+    sys.exit("expected exactly one restore after the mid-file G28, got"
+             " %d: %s" % (len(restored), restored))
+if 'x2, y2' not in restored[0]:
+    sys.exit("T2 has carriages on two axes, so both have to come back,"
+             " but the restore says: %s" % (restored[0],))
+print("T2 was selected and restored on BOTH of its axes")
+GPY
+
+echo
 echo "============================================================"
 echo " ${GRN}ALL CHECKS PASSED${RST}"
 echo "   cartesianxy3z    - baseline, five axes"
@@ -304,4 +346,5 @@ echo "   cartesianxy3zr   - the same machine plus the rotary R axis"
 echo "   bed levelling    - Z_TILT_ADJUST converges in one pass"
 echo "   rotary travel    - R really moves, and ends where commanded"
 echo "   tool changes     - offsets applied as a difference, T1 survives G28"
+echo "   two gantries     - a tool with its own X and Y, on both axes"
 echo "============================================================"

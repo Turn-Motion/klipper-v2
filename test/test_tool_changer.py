@@ -72,6 +72,24 @@ RAILS = {
     'x': (-32.5, 570.),
     'dual_carriage': (50., 655.15),
     'third_carriage': (50., 700.),
+    # The second gantry, for the two-axis tool: its own X, and the two
+    # Y carriages that ride the side rails.  The X range mirrors the
+    # first gantry's and the Y pair home away from each other, as the
+    # machine's own [stepper_y] (endstop at -95.65) and a carriage at
+    # the far end (280) do.
+    'x2': (-33.55, 570.),
+    'y': (-95.65, 280.),
+    'y2': (-95.65, 280.),
+}
+# The two-gantry layout: T0 and T1 are two nozzles on gantry 1, so they
+# SHARE its Y carriage; T2 is a whole second gantry, with its own X and
+# its own Y.
+GANTRY_AXES = collections.OrderedDict(
+    [('x', 0), ('dual_carriage', 0), ('x2', 0), ('y', 1), ('y2', 1)])
+GANTRY_TOOLS = {
+    'tool T0': {'carriage': ['x', 'y'], 'park': [-32.0, -95.0]},
+    'tool T1': {'carriage': ['dual_carriage', 'y'], 'park': [654.65, -95.0]},
+    'tool T2': {'carriage': ['x2', 'y2'], 'park': [-33.0, 279.0]},
 }
 # Where each carriage waits while another tool prints.  T0 and T1 are
 # the machine's own values; T2 is the same idea one rail further on.
@@ -200,9 +218,26 @@ class FakeConfig:
     def getboolean(self, option, default=Ellipsis, **kwargs):
         return self.get(option, default)
 
+    # The real getlist/getfloatlist parse a config string, so a single
+    # value comes back as a list of one.  These mirror that for values
+    # handed in as Python objects.
     def getfloatlist(self, option, default=Ellipsis, **kwargs):
         value = self.get(option, default)
-        return None if value is None else [float(v) for v in value]
+        if value is None:
+            return None
+        if isinstance(value, (int, float)):
+            return [float(value)]
+        if isinstance(value, str):
+            return [float(v) for v in value.split(',')]
+        return [float(v) for v in value]
+
+    def getlist(self, option, default=Ellipsis, **kwargs):
+        value = self.get(option, default)
+        if value is None:
+            return None
+        if isinstance(value, str):
+            return [v.strip() for v in value.split(',')]
+        return list(value)
 
     def getlists(self, option, default=Ellipsis, **kwargs):
         return self.get(option, default)
@@ -234,37 +269,47 @@ class FakeDualCarriageRail:
 
 
 class FakeDualCarriages:
+    # `names` is either carriage names, all on axis 0, or a mapping of
+    # name to axis: a tool on its own gantry has a carriage on X and
+    # another on Y, and exactly one carriage per axis is active.
     def __init__(self, printer, toolhead, names, axis=0):
         self.printer = printer
         self.toolhead = toolhead
+        if not isinstance(names, dict):
+            names = collections.OrderedDict([(n, axis) for n in names])
         self.dc_rails = collections.OrderedDict(
-            [(n, FakeDualCarriageRail(n, axis, RAILS[n][0])) for n in names])
+            [(n, FakeDualCarriageRail(n, a, RAILS[n][0]))
+             for n, a in names.items()])
         self.axis = axis
-        first = list(self.dc_rails.values())[0]
-        first.active = True
+        self.axes = sorted(set(names.values()))
+        for a in self.axes:
+            first = [dc for dc in self.dc_rails.values() if dc.axis == a][0]
+            first.active = True
         self.log = []
         printer.lookup_object('gcode').register_command(
             'SET_DUAL_CARRIAGE', self.cmd_SET_DUAL_CARRIAGE)
 
-    def active_rail(self):
+    def active_rail(self, axis=None):
+        if axis is None:
+            axis = self.axis
         for dc in self.dc_rails.values():
-            if dc.active:
+            if dc.active and dc.axis == axis:
                 return dc
         return None
 
     def activate(self, name):
         target = self.dc_rails[name]
-        current = self.active_rail()
+        current = self.active_rail(target.axis)
         if current is target:
             return
         if current is not None:
             # The axis coordinate belongs to whichever carriage is
             # active, so remember where this one was left
-            current.position = self.toolhead.position[self.axis]
+            current.position = self.toolhead.position[target.axis]
             current.active = False
         target.active = True
         pos = list(self.toolhead.position)
-        pos[self.axis] = target.position
+        pos[target.axis] = target.position
         self.toolhead.set_position(pos)
 
     def cmd_SET_DUAL_CARRIAGE(self, gcmd):
@@ -412,7 +457,7 @@ def tool_sections(names=('T0', 'T1', 'T2'), overrides=None):
 
 
 def build_printer(start=None, names=('T0', 'T1', 'T2'), changer=None,
-                  overrides=None, homed='xyzab'):
+                  overrides=None, homed='xyzab', carriage_axes=None):
     printer = FakePrinter()
     gcode = gcode_mod.GCodeDispatch(printer)
     gcode.set_axis_names(AXIS_NAMES)
@@ -431,9 +476,11 @@ def build_printer(start=None, names=('T0', 'T1', 'T2'), changer=None,
     printer.add_object('toolhead', toolhead)
     toolhead.kin.homed = homed
 
-    carriage_names = [{'T0': 'x', 'T1': 'dual_carriage',
-                       'T2': 'third_carriage'}[n] for n in names]
-    dc = FakeDualCarriages(printer, toolhead, carriage_names)
+    if carriage_axes is None:
+        carriage_axes = [{'T0': 'x', 'T1': 'dual_carriage',
+                          'T2': 'third_carriage'}[n] for n in names]
+    dc = FakeDualCarriages(printer, toolhead, carriage_axes)
+    carriage_names = list(dc.dc_rails.keys())
     toolhead.kin.dc_module = dc
 
     extruder_names = [{'T0': 'extruder', 'T1': 'extruder1',
@@ -468,10 +515,13 @@ def build_printer(start=None, names=('T0', 'T1', 'T2'), changer=None,
         toolhead.kin.homed = ''.join(
             sorted(set(toolhead.kin.homed)
                    | set([AXIS_NAMES[a] for a in axes])))
-        # Every carriage in this fixture is on X, axis 0, as the real
-        # [dual_carriage] sections are.
-        if 0 in axes:
-            dc.activate(carriage_names[0])
+        # Homing an axis ends with the FIRST carriage of that axis
+        # active, whichever tool was printing - that is what
+        # DualCarriages.home() does with its final activate_dc_mode.
+        for a in axes:
+            on_axis = [n for n, r in dc.dc_rails.items() if r.axis == a]
+            if on_axis:
+                dc.activate(on_axis[0])
     toolhead.kin.home = fake_home
     printer.add_object('homing',
                        homing_mod.PrinterHoming(
@@ -691,6 +741,124 @@ ok(any(['restoring' in r for r in m.responses]),
    "and the restore is announced, so the operator sees it happen")
 
 
+# ----------------------------------- 6b. a tool on its own gantry ----------
+print()
+print("A tool with its own X and its own Y: both carriages follow it")
+print("-" * 70)
+
+
+def gantry_printer(overrides=None, homed='xyzab'):
+    merged = {k: dict(v) for k, v in GANTRY_TOOLS.items()}
+    for section, changes in (overrides or {}).items():
+        merged.setdefault(section, {}).update(changes)
+    return build_printer(carriage_axes=GANTRY_AXES, overrides=merged,
+                         homed=homed)
+
+
+def gantry_failing(overrides=None):
+    try:
+        gantry_printer(overrides)
+    except Exception as e:
+        return str(e)
+    return None
+
+
+m = gantry_printer()
+ok(m.dc.dc_rails['x'].is_active() and m.dc.dc_rails['y'].is_active(),
+   "the machine boots on gantry 1: carriage x on X and y on Y")
+
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T2")
+ok(m.dc.dc_rails['x2'].is_active(),
+   "selecting T2 activates its X carriage")
+ok(m.dc.dc_rails['y2'].is_active(),
+   "and its Y carriage, which a one-carriage-per-tool model could not do")
+ok(not m.dc.dc_rails['x'].is_active()
+   and not m.dc.dc_rails['y'].is_active(),
+   "while gantry 1 is left inactive on both axes")
+
+print("    carriages selected     %s" % (m.dc.log,))
+ok('x' in m.dc.log and 'y' in m.dc.log,
+   "gantry 1 was parked on both axes before T2 took over")
+
+# T0 -> T1 shares the Y carriage, so Y must NOT be parked: that would
+# move the gantry the incoming tool is riding on.
+m = gantry_printer()
+# Captured at boot, before any tool change: selecting T0 must not park
+# the carriage T0 itself rides on either.
+y_start = m.toolhead.position[1]
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T0")
+m.dc.log[:] = []
+m.toolhead.move_log[:] = []
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
+print("    carriages touched      %s" % (m.dc.log,))
+print("    moves                  %s" % (m.toolhead.move_log,))
+ok(m.dc.dc_rails['dual_carriage'].is_active(),
+   "T0 -> T1 on one gantry activates T1's X carriage")
+ok(m.dc.dc_rails['y'].is_active(),
+   "and leaves the Y carriage they share active")
+# The shared carriage is re-asserted (harmless - it is already the
+# active one) but must never be PARKED: that would drag the gantry the
+# incoming tool is riding on.  Y does move in between, to park the
+# OTHER gantry's y2, so the check is on where the shared carriage ends
+# up, not on whether the axis moved at all.
+print("    gantry Y %.1f -> %.1f" % (y_start, m.toolhead.position[1]))
+ok(round(m.toolhead.position[1] - y_start, 6) == 0.,
+   "and the gantry's own Y is back where it was: y was never parked")
+ok(round(m.dc.dc_rails['y2'].position - 279.0, 6) == 0.,
+   "while the other gantry's y2 did go to its park")
+
+# Homing leaves the first carriage of EVERY axis active, so a two-axis
+# tool has to be put back on both.
+m = gantry_printer()
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T2")
+m.gcode.run_script_from_command("G28")
+ok(m.dc.dc_rails['x2'].is_active() and m.dc.dc_rails['y2'].is_active(),
+   "after a G28 both of T2's carriages are active again")
+ok(m.printer.lookup_object('tool_changer').applied_tool.name == 'T2',
+   "and T2 is still the loaded tool")
+
+# The same through home_axes(), which is REHOME_XY's path
+m = gantry_printer()
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T2")
+m.printer.lookup_object('homing').home_axes([0, 1])
+ok(m.dc.dc_rails['x2'].is_active() and m.dc.dc_rails['y2'].is_active(),
+   "and after a bare home_axes() too")
+
+# Homing ONE axis knocks only that axis's carriage off the tool.  This
+# is the case that a re-assert looking at a single carriage gets wrong:
+# T2's X is untouched, so a check on the first carriage alone would see
+# nothing to do and leave Y on the wrong gantry.
+m = gantry_printer()
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T2")
+m.gcode.run_script_from_command("G28 Y")
+print("    after G28 Y            x2=%s y2=%s"
+      % (m.dc.dc_rails['x2'].is_active(), m.dc.dc_rails['y2'].is_active()))
+ok(m.dc.dc_rails['x2'].is_active(),
+   "homing Y alone leaves T2's X carriage active")
+ok(m.dc.dc_rails['y2'].is_active(),
+   "and T2's Y carriage is restored, which needs every carriage checked")
+
+err = gantry_failing({'tool T2': {'carriage': ['x2', 'y2'],
+                                  'park': [-33.0]}})
+ok(err is not None and 'park position' in err,
+   "two carriages with one park position are refused")
+
+err = gantry_failing({'tool T2': {'carriage': ['x2', 'dual_carriage'],
+                                  'park': [-33.0, 654.65]}})
+ok(err is not None and 'at most one carriage per axis' in err,
+   "two carriages of one tool on the same axis are refused")
+
+err = gantry_failing({'tool T1': {'carriage': ['dual_carriage', 'y'],
+                                  'park': [654.65, 279.0]}})
+ok(err is not None and 'one park position' in err,
+   "a shared carriage parked in two places is refused")
+
+err = gantry_failing({'tool T1': {'carriage': ['x', 'y'],
+                                  'park': [-32.0, -95.0]}})
+ok(err is not None and 'exactly the same carriages' in err,
+   "two tools on exactly the same carriages are refused")
+
+
 # ------------------------------------- 7. the bed drops before X moves -----
 print()
 print("The bed is taken away from the nozzles before any carriage moves")
@@ -859,8 +1027,8 @@ ok(status['active'] == 'T1', "the active tool is reported")
 ok(status['reference'] == 'T0', "and so is the reference")
 ok(status['offset']['T1'] == OFFSETS['T1'],
    "with the absolute offsets, which the planner needs")
-ok(status['carriage']['T1'] == 'dual_carriage',
-   "and the carriage names, which the homing code needs")
+ok(status['carriage']['T1'] == ['dual_carriage'],
+   "and the carriage names, as a list - a tool may ride on more than one")
 
 del m.responses[:]
 m.gcode.run_script_from_command("TOOL_LIST")
