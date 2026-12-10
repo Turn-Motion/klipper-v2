@@ -50,7 +50,7 @@ the base config needs no edit.
 ## Turn V4
 
 `turn-v4/` matches the machine as of 2026-12-09, ported to this build.
-Two things differ from the config the machine booted that day, both
+Three things differ from the config the machine booted that day, all
 deliberate:
 
 - **`kinematics: cartesianxy3z` plus `[bed_joint_carriages]`**, where
@@ -61,9 +61,21 @@ deliberate:
 - **`[tool_changer]` plus a `[tool ...]` section per tool**, where the
   machine had hand-written `T0`/`T1` macros. The offsets are the same
   measured numbers, held absolute and applied as a difference.
+- **`_CLIENT_LINEAR_MOVE` also passes `R`**, where the machine's copy
+  passed only A and B. `params.R` is never defined on a machine with no
+  rotary axis, so the extra clause is inert here; it keeps the macro
+  identical across machines instead of forking it per flavour.
 
 `[bed_joint_calibrate]`, `[home_check]` and `[print_journal]` are
-commented out: those modules are on the branch
-`feature/turnv4-print-tools`, not on this one, and klippy refuses to
-start on a section whose module is missing. The settings are kept
-verbatim because they were measured on this machine.
+commented out. The original reason - those modules living on another
+branch - no longer holds: they are on this branch. They stay commented
+because nothing here has *booted* this config. Every option each section
+sets is read by the module that owns it (checked by reading the
+`config.get*` calls, including the `%s_pivot_z_measured` loop), so the
+sections should parse, but Klipper refuses to start on an option no
+module reads and the only way to know is to try it on the machine.
+
+Uncomment them on the Pi, one section at a time, and watch klippy come
+up. The settings are kept verbatim because they were measured on this
+machine, and a fresh `[bed_joint_calibrate]` default would quietly
+replace a measured pivot depth with a guess.
