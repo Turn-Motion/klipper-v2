@@ -18,6 +18,8 @@
 #        test_z_tilt.py       - the direction of the bed levelling correction
 #        test_z_tilt_command.py - a real Z_TILT_ADJUST end to end against a
 #                               simulated plate
+#        test/bed_joint/*.py  - BED_JOINT_CALIBRATE end to end, the homing
+#                               checks, the print journal and pause/resume
 #        test_safety_checks.py - [CartesianXY3ZSafety]'s move gate, which
 #                               both printer.cfg and the sim profiles run
 #                               with disable_safety_checks: True
@@ -100,6 +102,19 @@ echo
 # disable_safety_checks: True, as the machine does.
 echo "--- test_safety_checks.py (the bed safety module's move gate) ---"
 python /klipper/test/test_safety_checks.py || fail "test_safety_checks.py"
+echo
+
+# BED_JOINT_CALIBRATE and the print-side modules: eleven suites, each
+# runnable on its own.  Looped rather than listed so a new one is picked
+# up without editing this script.
+echo "--- test/bed_joint/ (calibration, homing checks, print journal) ---"
+for t in /klipper/test/bed_joint/test_*.py; do
+    echo "  $(basename "$t")"
+    python "$t" > /tmp/bedjoint.log 2>&1 || {
+        cat /tmp/bedjoint.log
+        fail "$(basename "$t")"
+    }
+done
 echo
 # REQUIRE_C_SOLVER makes an unavailable compiled solver a hard failure, so
 # this stage cannot silently degrade to the Python transcription.

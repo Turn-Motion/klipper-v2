@@ -49,6 +49,7 @@ sys.modules['chelper'].get_ffi = lambda: (None, None)
 import gcode as gcode_mod                               # noqa: E402
 from extras import gcode_move as gcode_move_mod         # noqa: E402
 from extras import tool_changer as tc_mod               # noqa: E402
+from extras import homing as homing_mod                 # noqa: E402
 
 logging.disable(logging.CRITICAL)
 
@@ -454,15 +455,27 @@ def build_printer(start=None, names=('T0', 'T1', 'T2'), changer=None,
         toolhead.extruder = printer.lookup_object(name)
     gcode.register_command('ACTIVATE_EXTRUDER', cmd_ACTIVATE_EXTRUDER)
 
-    # Homing, as the real thing leaves it: every axis homed, and the
-    # first carriage of the axis left active.  That last part is why the
-    # active tool has to be re-asserted afterwards.
+    # Homing runs through the REAL PrinterHoming: the G28 command, the
+    # axes-from-command parse, home_axes() and the event it sends are all
+    # shipped code.  Only the rails are faked, by FakeKinematics.home(),
+    # which leaves the machine as the real one does - every requested
+    # axis homed, and the FIRST carriage of the axis active.  That last
+    # part is why the active tool has to be re-asserted afterwards.
     homings = []
-    def cmd_G28(gcmd):
-        homings.append(gcmd.get_command_parameters().copy())
-        toolhead.kin.homed = 'xyzab'
-        dc.activate(carriage_names[0])
-    gcode.register_command('G28', cmd_G28)
+    def fake_home(homing_state):
+        axes = homing_state.get_axes()
+        homings.append(list(axes))
+        toolhead.kin.homed = ''.join(
+            sorted(set(toolhead.kin.homed)
+                   | set([AXIS_NAMES[a] for a in axes])))
+        # Every carriage in this fixture is on X, axis 0, as the real
+        # [dual_carriage] sections are.
+        if 0 in axes:
+            dc.activate(carriage_names[0])
+    toolhead.kin.home = fake_home
+    printer.add_object('homing',
+                       homing_mod.PrinterHoming(
+                           FakeConfig(printer, 'homing', {})))
 
     gm = gcode_move_mod.GCodeMove(FakeConfig(printer, 'gcode_move', {}))
     printer.add_object('gcode_move', gm)
@@ -650,6 +663,32 @@ ok(m0.dc.dc_rails['x'].is_active(),
    "homing on the reference tool leaves its own carriage active")
 ok(not any(['restoring' in r for r in m0.responses]),
    "and says nothing about restoring anything")
+
+# Naming axes still goes through home_axes, so the restore still happens
+m = build_printer()
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
+m.gcode.run_script_from_command("G28 X Y")
+print("    homed axes            %s" % (m.homings,))
+ok(m.homings == [[0, 1]],
+   "G28 X Y homes exactly X and Y (%s)" % (m.homings,))
+ok(m.dc.dc_rails['dual_carriage'].is_active(),
+   "and T1's carriage comes back from a partial home too")
+
+# The case the G28 command wrapper could not see: REHOME_XY and anything
+# else that re-homes mid-print calls PrinterHoming.home_axes() directly,
+# never the command, so the re-assert has to hang off homing itself.
+m = build_printer()
+m.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
+offset_before = offsets(m)
+m.printer.lookup_object('homing').home_axes([0, 1])
+ok(m.homings == [[0, 1]],
+   "home_axes() homes the axes it was given (%s)" % (m.homings,))
+ok(m.dc.dc_rails['dual_carriage'].is_active(),
+   "and T1's carriage is restored without any G28 command running")
+ok(offsets(m) == offset_before,
+   "with the offset left alone (%s)" % (offsets(m),))
+ok(any(['restoring' in r for r in m.responses]),
+   "and the restore is announced, so the operator sees it happen")
 
 
 # ------------------------------------- 7. the bed drops before X moves -----

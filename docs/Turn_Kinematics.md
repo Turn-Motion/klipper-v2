@@ -472,10 +472,20 @@ The active tool is state the module holds, not something inferred from
 whichever extruder is selected. The two can disagree - a bare
 `ACTIVATE_EXTRUDER` moves one without the other - and the offset
 arithmetic has to follow the tool. A disagreement is reported, never
-silently corrected. The module also wraps `G28` and re-asserts the
-active tool's carriage afterwards, because homing leaves the carriage it
-homed last active; without that, a bare `G28` mid-print hands the rest
-of the file to the wrong nozzle.
+silently corrected.
+
+The module also re-asserts the active tool's carriage after every home,
+because homing leaves the carriage it homed last active; without that, a
+`G28` mid-print hands the rest of the file to the wrong nozzle. It
+listens for `homing:home_axes_end`, which `PrinterHoming.home_axes()`
+sends, rather than wrapping the `G28` command. Wrapping the command
+would miss two things: `REHOME_XY` and anything else that re-homes
+mid-print goes through `home_axes()` and never reaches the command, and
+a machine with `[homing_override]` replaces the command outright.
+`home_axes()` is the one place all of those meet. The earlier
+per-rail-group event, `homing:home_rails_end`, is not usable for this -
+it fires mid-home, once per group, so a later group would undo whatever
+a handler did.
 
 Every change writes one line to `klippy.log`, so a field log says which
 nozzle printed which part of a file.

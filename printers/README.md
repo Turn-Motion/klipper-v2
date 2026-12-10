@@ -76,6 +76,19 @@ sections should parse, but Klipper refuses to start on an option no
 module reads and the only way to know is to try it on the machine.
 
 Uncomment them on the Pi, one section at a time, and watch klippy come
-up. The settings are kept verbatim because they were measured on this
+up. Two things to know before that test:
+
+- **The Pi runs the v3 fork, not this port.** Its config says
+  `kinematics: cartesianxy3z2h`, which this build does not have. Booting
+  `turn-v4/printer.cfg` therefore means switching firmware, not editing
+  a config, and it brings the whole derived-carriage change with it. The
+  joint geometry itself needs no hand work: `uv.cfg`'s
+  `a_joint_home_x` / `b_joint_home_x` were carried over from the
+  machine's own logged `[cartesianxy3z2h]` section, and that file says to
+  check them against the Pi's `uv.cfg` first.
+- **A fit from `[bed_joint_sim_probe]` will not be written** without
+  `FORCE=1`: its geometry and endstops are invented, so staging it as
+  the calibration the slicer solves against would be a real print
+  solved against a guess. A run against the actual bed is unaffected. The settings are kept verbatim because they were measured on this
 machine, and a fresh `[bed_joint_calibrate]` default would quietly
 replace a measured pivot depth with a guess.

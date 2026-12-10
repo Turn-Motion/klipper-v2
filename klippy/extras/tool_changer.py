@@ -134,13 +134,14 @@ class ToolChanger:
         self.applied_tool = None
         self.axis_count = None
         self.dc_module = None
-        self._prev_G28 = None
         self._enable_lines = set()
         self._padded = []
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
                                             self._handle_ready)
+        self.printer.register_event_handler("homing:home_axes_end",
+                                            self._handle_home_axes_end)
         self.gcode = self.printer.lookup_object('gcode')
         self.gcode.register_command('TOOL_CHANGE', self.cmd_TOOL_CHANGE,
                                     desc=self.cmd_TOOL_CHANGE_help)
@@ -309,25 +310,21 @@ class ToolChanger:
         for line in self._padded:
             self.gcode.respond_info("tool_changer: offset padded - " + line)
             logging.info("tool_changer: offset padded - %s", line)
-        # Re-assert the active tool's carriage after every G28.  Homing
-        # leaves the homing carriage active, so without this a bare G28
-        # hands the rest of the print to the wrong nozzle.  Wrapping at
-        # ready puts this outside any wrapper registered during config,
-        # [homing_override] included.
-        prev = self.gcode.register_command('G28', None)
-        if prev is None:
-            return
-        self._prev_G28 = prev
-        self.gcode.register_command('G28', self._wrap_G28)
 
-    def _wrap_G28(self, gcmd):
-        self._prev_G28(gcmd)
+    def _handle_home_axes_end(self, homing_state):
+        # Re-assert the active tool's carriage after every home.  Homing
+        # leaves the carriage it homed last active, so without this a
+        # bare G28 mid-print hands the rest of the file to the wrong
+        # nozzle.  This listens to homing rather than wrapping the G28
+        # command: REHOME_XY and anything else that homes through
+        # PrinterHoming.home_axes() never reaches the command, and a
+        # machine with [homing_override] replaces the command outright.
         tool = self.applied_tool
         if tool is None or tool.dc_rail is None:
             return
         if tool.dc_rail.is_active():
             return
-        gcmd.respond_info(
+        self.gcode.respond_info(
             "tool_changer: homing left another carriage active; restoring"
             " %s" % (tool.name,))
         logging.info("tool_changer: restored %s carriage %s after homing",

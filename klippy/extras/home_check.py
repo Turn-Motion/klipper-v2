@@ -341,9 +341,17 @@ class HomeCheck:
         for i, _ in bed:
             park[i] = max(start[i], self.park_bed)
         toolhead.manual_move(park, self.bed_speed)
-        # G28 X homes both carriages and always ends with carriage 0 active
-        # (idex_modes), even when T1 was printing: put the active carriage
-        # back, or T1 would carry on with T0's carriage.
+        # G28 X homes both carriages and always ends with carriage 0
+        # active (idex_modes), even when T1 was printing: put the active
+        # carriage back, or T1 would carry on with T0's carriage.
+        #
+        # [tool_changer] also re-asserts its tool's carriage, on
+        # homing:home_axes_end, and on a machine that has one this
+        # save/restore is redundant.  It stays for the two cases that
+        # event does not cover: a machine with dual carriages and no
+        # [tool_changer] at all, and a home that FAILED - home_axes()
+        # raises before it sends the event, so nothing else would put
+        # the carriage back.
         gcode = self.printer.lookup_object('gcode')
         dual = (getattr(toolhead.get_kinematics(), 'dc_module', None)
                 is not None and 'X' in axes)
@@ -368,10 +376,10 @@ class HomeCheck:
         try:
             phoming.home_axes(indices)
         finally:
-            # G28 X leaves carriage 0 active whether it succeeded or not,
-            # so the restore belongs here rather than after the homing: a
-            # failed re-home that returned early would hand a T1 print
-            # back to T0's carriage.
+            # G28 X leaves carriage 0 active whether it succeeded or
+            # not, so the restore belongs here rather than after the
+            # homing: a failed re-home that returned early would hand a
+            # T1 print back to T0's carriage.
             if dual:
                 gcode.run_script_from_command(
                     "RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0")

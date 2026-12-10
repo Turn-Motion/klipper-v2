@@ -381,6 +381,15 @@ class PrinterHoming:
                     "Homing failed due to printer shutdown")
             self.printer.lookup_object('stepper_enable').motor_off()
             raise
+        # Announce a completed home.  Homing leaves the carriage it
+        # homed last active, so a module that owns which carriage should
+        # be active has to hear about every home - whether it came from
+        # G28, from a [homing_override] script, or from a caller that
+        # asked for a few axes through home_axes().  This is the one
+        # place all of those pass through; homing:home_rails_end is not,
+        # because it fires once per rail group mid-home and a later
+        # group would undo whatever a handler did.
+        self.printer.send_event('homing:home_axes_end', homing_state)
     def axes_from_command(self, gcmd):
         # The kinematic axes a G28-style command names, by index.  An
         # empty result means "every axis", which is what a bare G28 is.
