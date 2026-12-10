@@ -9,7 +9,11 @@
 #   2. build the Linux-process MCU (with the simulated GPIO backend)
 #   3. unit tests:
 #        test_axis_motion.py  - axis roster, distance groups, move checking,
-#                               the rotary modes, the derived carriages
+#                               the rotary modes, the derived carriages,
+#                               the order G28 homes the axes in
+#        test_tool_changer.py - tool changes: absolute offsets applied as a
+#                               difference, named carriages, the carriage
+#                               re-asserted after homing
 #        test_bed_transforms.py - the g-code transforms that adjust the bed
 #        test_z_tilt.py       - the direction of the bed levelling correction
 #        test_z_tilt_command.py - a real Z_TILT_ADJUST end to end against a
@@ -28,6 +32,8 @@
 #                         bed pose.  Runs the SAME g-code as the baseline -
 #                         adding the carriages must not change the g-code.
 #        cartesianxy3zr   the same machine plus the rotary R axis
+#      and one more that drives real tool changes against the real
+#      [dual_carriage] module, the real rails and the real limits.
 #
 # Run with:
 #   docker compose -f docker-compose.sim.yml run --rm \
@@ -45,7 +51,7 @@ find /klipper/scripts -name "*.sh" -exec sed -i 's/\r//' {} + 2>/dev/null || tru
 sed -i 's/\r//' /klipper/Makefile 2>/dev/null || true
 
 echo "============================================================"
-echo " [1/8] clean build tree"
+echo " [1/9] clean build tree"
 echo "============================================================"
 # c_helper.so is NOT built by make - klippy compiles it lazily on first
 # start.  Removing it forces a fresh compile below, which is what actually
@@ -57,7 +63,7 @@ echo "--> clean OK"
 
 echo
 echo "============================================================"
-echo " [2/8] building Linux host MCU (out/klipper.elf + .dict)"
+echo " [2/9] building Linux host MCU (out/klipper.elf + .dict)"
 echo "============================================================"
 cp /klipper/sim/linux-mcu.config /klipper/.config
 make olddefconfig CROSS_PREFIX= CC=gcc >/dev/null 2>&1
@@ -73,10 +79,13 @@ echo "--> Linux MCU OK"
 
 echo
 echo "============================================================"
-echo " [3/8] unit tests"
+echo " [3/9] unit tests"
 echo "============================================================"
 echo "--- test_axis_motion.py (roster, distance groups, move checking) ---"
 python /klipper/test/test_axis_motion.py || fail "test_axis_motion.py"
+echo
+echo "--- test_tool_changer.py (tool changes end to end) ---"
+python /klipper/test/test_tool_changer.py || fail "test_tool_changer.py"
 echo
 echo "--- test_bed_transforms.py (bed_tilt, z_thermal_adjust, bed_mesh) ---"
 python /klipper/test/test_bed_transforms.py || fail "test_bed_transforms.py"
@@ -102,7 +111,7 @@ run_profile () {
     local label="$1" cfg="$2" gcode="$3" step="$4"
     echo
     echo "============================================================"
-    echo " [$step/8] klippy batch: $label"
+    echo " [$step/9] klippy batch: $label"
     echo "        config: $cfg"
     echo "        gcode : $gcode"
     echo "============================================================"
@@ -176,6 +185,11 @@ run_profile "ztilt" /klipper/sim/printer.sim.ztilt.cfg \
 run_profile "rotrav" /klipper/sim/printer.sim.rotary.cfg \
             /klipper/gcode/rotary_travel_check.gcode 8
 
+# Real tool changes: the offsets, the carriage swap and the re-assert
+# after a mid-file G28, judged against the real rails rather than fakes.
+run_profile "toolchange" /klipper/sim/printer.sim.cfg \
+            /klipper/gcode/tool_change_check.gcode 9
+
 echo
 echo "--- derived carriage positions (uvderived only) ---"
 grep -E "^stepper: " /tmp/klippy_uvderived.log | tail -1 | tr ' ' '\n' \
@@ -228,6 +242,45 @@ fi
 echo "R finished at the commanded 45 degrees"
 
 echo
+echo "--- tool changes (toolchange only) ---"
+grep -E "^tool_changer: " /tmp/klippy_toolchange.log \
+    || fail "toolchange: no tool_changer report - no change ever ran"
+# tool_change_check.gcode selects T1, homes, selects T1 again and then
+# T0.  The offsets are the machine's measured pair, so the numbers are
+# known in advance; and the restore line has to be there, because
+# without it the file would finish printing from the wrong nozzle.
+python - <<'TCPY' || fail "toolchange: wrong tool changes"
+import sys
+lines = [l.split('tool_changer: ', 1)[1].strip()
+         for l in open('/tmp/klippy_toolchange.log')
+         if l.startswith('tool_changer: ')]
+for l in lines:
+    print("  " + l)
+changes = [l for l in lines if ' active ' in l]
+if len(changes) != 3:
+    sys.exit("expected three changes (T1, T1 again, T0), got %d"
+             % (len(changes),))
+want = [
+    "T1 active carriage=dual_carriage extruder=extruder1"
+    " offset=0.0000,-6.0000,0.4000,0.4000,0.4000",
+    "T1 active carriage=dual_carriage extruder=extruder1"
+    " offset=0.0000,-6.0000,0.4000,0.4000,0.4000",
+    "T0 active carriage=x extruder=extruder"
+    " offset=0.0000,0.0000,0.0000,0.0000,0.0000",
+]
+for got, exp in zip(changes, want):
+    if got != exp:
+        sys.exit("change line:\n  got %s\n  want %s" % (got, exp))
+restored = [l for l in lines if l.startswith('restored ')]
+if len(restored) != 1:
+    sys.exit("expected exactly one carriage restore after the mid-file"
+             " G28, got %d: %s" % (len(restored), restored))
+if 'T1' not in restored[0] or 'dual_carriage' not in restored[0]:
+    sys.exit("the wrong carriage was restored: %s" % (restored[0],))
+print("three changes with the measured offsets, and T1 survived the G28")
+TCPY
+
+echo
 echo "============================================================"
 echo " ${GRN}ALL CHECKS PASSED${RST}"
 echo "   cartesianxy3z    - baseline, five axes"
@@ -235,4 +288,5 @@ echo "   + bed joints     - U and V derived from the bed pose"
 echo "   cartesianxy3zr   - the same machine plus the rotary R axis"
 echo "   bed levelling    - Z_TILT_ADJUST converges in one pass"
 echo "   rotary travel    - R really moves, and ends where commanded"
+echo "   tool changes     - offsets applied as a difference, T1 survives G28"
 echo "============================================================"

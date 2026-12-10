@@ -227,17 +227,19 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 |------|--------|-----|
 | `scripts/check_whitespace.sh` | prunes `test/reference` from the scan | the vendored reference package must stay byte-identical to its source, so it is not reformatted to Klipper's conventions |
 | `test/reference/printerkin/` | **fork-only**, vendored **verbatim** from the Turn-Motion reference implementation | it is the independent oracle the derived bed joint solver is checked against; do not reformat it, do not "fix" it, re-vendor it if its source changes |
-| `test/test_axis_motion.py` | **fork-only** | the axis roster, distance groups, move checking, both rotary modes and the derived carriage range check |
+| `test/test_axis_motion.py` | **fork-only** | the axis roster, distance groups, move checking, both rotary modes, the derived carriage range check, and the order `G28` homes the axes in.  The order is a safety property, not a preference: the bed endstops are at the far end of travel, so homing a bed motor drives the plate *away* from the nozzle, and homing the gantry first would sweep a nozzle across a bed left wherever the last print put it.  Nothing else in the suite asserts it, so a refactor of `_do_home` could silently reverse it |
 | `test/test_bed_transforms.py` | **fork-only** | the bed-adjusting g-code transforms, which have no upstream test of their own |
 | `test/test_z_tilt.py` | **fork-only** | the direction of the bed levelling correction, and that a levelling pass preserves offsets it did not set.  Getting the direction wrong does not fail loudly - it doubles the tilt - so it is pinned three ways: upstream's walk replayed, the coordinated move driven with a stubbed toolhead, and a simulated plate on the real screw geometry |
 | `test/test_z_tilt_command.py` | **fork-only** | a real `Z_TILT_ADJUST` end to end, through the real g-code dispatcher, `gcode_move`, probe point helper and manual probe helper, against a simulated plate on the real screw geometry.  Complements `test/test_z_tilt.py`: that one checks the arithmetic, this one checks the command.  Its bed model is derived from what the probe measures rather than from upstream's stepper walk, so the two agreeing is evidence rather than a shared assumption.  Also asserts that the wrong sign and an assigned - rather than added - offset both fail it |
 | `test/bed_joint/` | **fork-only** | the TurnV4 print tools against fakes of the printer objects they touch: `test_home_check.py` (touches, re-home shift, steps, `REHOME_XY`, and that a failed re-home still restores the carriage), `test_motor_load.py` (with the real TMC register tables; the CSV's position columns across both rosters, and the sampling-interval floor), `test_pause_resume.py` and `test_print_journal.py` (with the real `gcode_move`, including the per-roster `tool_offset_` arity).  The fakes are parametrised by axis roster, so each file runs its cases on `xyzab` and on `xyzabr`.  Each runs standalone: `python test/bed_joint/test_home_check.py` |
 | `test/test_safety_checks.py` | **fork-only** | `[CartesianXY3ZSafety]`'s `check_move`, against `printer.cfg`'s own values: the A/B coupling and gap, the rail limits, the nozzle/bed collision, the A/B rail keep-out in Y, that the midpoint of a move is sampled and not only its ends, and that `max_ab_discrepancy` admits the calibration's +-15 degree poses at 300 mm while refusing them at the old 15.  It exists because every config in the tree disables the module, so nothing else runs a single one of those checks |
 | `test/test_uv_derived.py` | **fork-only** | the derived carriage equations against `test/reference`, with the compiled C solver required |
+| `test/test_tool_changer.py` | **fork-only** | real tool changes through the real g-code dispatcher and `gcode_move`: that offsets are applied as a difference and so leave babysteps and `z_tilt` corrections intact, that three carriages work (where `CARRIAGE=0\|1` stops resolving), that the carriage is re-asserted after a `G28` and when the extruder already matches, that the bed is lifted by an equal delta before anything moves sideways, and that a roster which cannot be right is refused at startup.  Every one of those has been checked by breaking the module and watching the test fail |
 | `sim/verify-axes.sh` | **fork-only** | one build, three profiles: the gate for every flavour |
 | `sim/compare_moves.py` | **fork-only** | diffs two `[move_capture]` captures move by move |
 | `sim/printer.sim.rotary.cfg`, `sim/printer.sim.uvderived.cfg` | **fork-only** | thin overlays that `[include]` the baseline profile and override only what differs |
 | `gcode/bed_pose_smoke.gcode`, `gcode/rotary_smoke.gcode` | **fork-only** | motion exercises for the batch-mode runs |
+| `gcode/tool_change_check.gcode` | **fork-only** | real tool changes against the real `[dual_carriage]` module, rails and limits: a move legal only for the second carriage, a `G28` in the middle of the file that must leave the active tool's carriage active, and the clearance lift skipped when the bed is at the end of its travel straight after homing |
 | `test/bed_joint/test_command.py`, `test_fit.py`, `test_geometry.py`, `test_machine_toml.py`, `test_plan.py`, `test_report.py`, `test_verify.py`, `fakes.py`, `support.py`, `*.toml` | **fork-only** | `BED_JOINT_CALIBRATE` end to end against a simulated machine, through upstream's real `SampleAveragingHelper` and `DescendToEndstopHelper` (only the pin and homing are faked).  The fake probe has a non-zero `z_offset`, so reading `bed_z` instead of `test_z` fails a test |
 | `scripts/curve_timing.py`, `scripts/curve_timing_verify.py` | **fork-only** | a dependency-free copy of the planner's move timing (move distance as the largest distance group, the vertical speed limits, junction velocities, lookahead, trapezoids) for optimisers that cannot run Klipper.  `curve_timing_verify.py emit` writes a test G-code; batch klippy with `[move_capture]` runs it; `check` diffs every move.  **Re-run it after any upstream lookahead/toolhead change** - it is a copy, so it drifts silently |
 | `scripts/bedjoint_calibrate.py` | **fork-only** | offline refit, plan and verify of probe logs (`demo` runs a synthetic end to end) |
@@ -246,6 +248,30 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 Every test above runs standalone with plain Python and no compiler, so
 they are usable without Docker; only `test/test_uv_derived.py` wants the
 compiled solver (and only when `REQUIRE_C_SOLVER=1`).
+
+### 4.8 Tools
+
+| File | Change | Why |
+|------|--------|-----|
+| `klippy/extras/tool_changer.py` | **fork-only**: `[tool_changer]` plus a `[tool <name>]` section per tool.  Offsets are stored **absolute** against a reference tool and applied as `incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form.  Carriages are addressed **by name**.  The active tool is state the module holds, reported - never silently corrected - when it disagrees with the selected extruder.  `G28` is wrapped at `klippy:ready` and the active tool's carriage re-asserted afterwards.  Config-time validation: the carriage and extruder exist, no two tools share either, the offset has one entry per kinematic axis, the bed-axis entries are equal, and the park position is on the carriage's rail | a macro table of relative pairwise offsets needs *N*(*N*-1) entries and drifts when one is wrong; an absolute `SET_GCODE_OFFSET Z=` discards babysteps and `z_tilt` corrections; `SET_DUAL_CARRIAGE CARRIAGE=0\|1` stops resolving once a third carriage exists; homing leaves the carriage it homed last active, so a bare `G28` mid-print would hand the rest of the file to the wrong nozzle |
+| `printer.cfg`, `sim/printer.sim.cfg` | the `T0`/`T1` macros are one line each over `TOOL_CHANGE`; the roster moved into `[tool_changer]`.  **T1's offset is `0, -6, 0.4, 0.4, 0.4`**, from the machine's live `[print_journal] tool_offset_extruder1`; the old macros carried 0.8 | the old value was stale, and the bed entries have to be equal or a tool change tilts the plate |
+
+Two rules in that module are not preferences:
+
+- **The bed-axis offsets of a tool must be equal.** The differences
+  between the bed motors *are* the bed's tilt, so unequal entries tilt
+  the plate on a tool change instead of lifting it, and every non-planar
+  pose after it is wrong. The module refuses them at startup.
+- **Re-assert, do not re-home.** The `G28` wrapper only switches the
+  carriage; it makes no move. Where the tool has to come back to a
+  position as well, that is the caller's job.
+
+`[tool_changer]`'s own roster has no size limit, but the kinematics take
+a single `[dual_carriage]` section, so two tools per axis is the most
+that can be configured today. A third needs the carriage roster in
+`axis_kinematics.py` generalised the way `generic_cartesian.py` already
+loads its `[carriage ...]` sections; `idex_modes.DualCarriages` is
+already list-shaped and needs no change.
 
 ## 5. Intentional behaviour differences from upstream
 
@@ -355,7 +381,8 @@ docker compose -f docker-compose.sim.yml run --rm \
 ```
 
 It runs the unit tests (`test/test_axis_motion.py` for the roster,
-distance groups, move checking and the rotary modes;
+distance groups, move checking, the rotary modes and the homing order;
+`test/test_tool_changer.py` for tool changes;
 `test/test_bed_transforms.py` for the bed-adjusting g-code transforms,
 which have no upstream test of their own; `test/test_safety_checks.py`
 for `[CartesianXY3ZSafety]`'s move gate, which the batch stages cannot
@@ -378,6 +405,13 @@ heights, so the second pass reporting a level bed proves nothing about
 whether the first pass levelled it.  The magnitude and sign are the
 evidence; the second pass is only asserted to be stable.
 
+Stage 9 drives real tool changes against `sim/printer.sim.cfg` with
+`gcode/tool_change_check.gcode`, and asserts the three `tool_changer:`
+lines it must leave in `klippy.log` - the measured offsets, the named
+carriages, and exactly one carriage restore after the mid-file `G28`.
+`test/test_tool_changer.py` checks the same logic against fakes; this
+stage checks it against the real carriages, rails and travel limits.
+
 Stage 8 exists because `gcode/rotary_smoke.gcode` returns R to zero, so
 its final position is zero whether or not R ever moved.
 `gcode/rotary_travel_check.gcode` finishes at 45 degrees instead.  Note
@@ -396,6 +430,7 @@ python test/test_z_tilt.py
 python test/test_z_tilt_command.py
 python test/test_safety_checks.py
 python test/test_uv_derived.py
+python test/test_tool_changer.py
 ```
 
 The two batch stages above need the container, because they need a

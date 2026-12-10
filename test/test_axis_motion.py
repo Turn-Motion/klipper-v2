@@ -16,6 +16,9 @@ run cannot assert:
   * the derived bed joint carriages reject a move that would take a
     carriage off its rail, including one whose endpoints are both in
     range but which passes outside partway through
+  * G28 homes the bed motors before anything in the gantry, takes the
+    coordinated fast pass before the individual ones, and hands the
+    dual carriage axis to the idex module
 
 Runs standalone with plain Python - no compiler, no printer:
 
@@ -387,6 +390,123 @@ kin.check_move(m)
 v = math.sqrt(m.max_cruise_v2)
 ok(v <= MAX_Z_VELOCITY + 1e-9,
    "a large roll is capped at or below the carriage limit (%.4f mm/s)" % (v,))
+
+# ── 6. Homing order ─────────────────────────────────────────────────────────
+# The order is a safety property, not a preference.  The bed endstops
+# are at the far end of travel, so a bed motor homing drives the plate
+# AWAY from the nozzle; homing the gantry first would sweep a nozzle
+# across a bed that is still wherever the last print left it.  Nothing
+# else in the suite asserts the order, so a refactor of _do_home could
+# silently reverse it.
+print()
+print("Homing order")
+print("-" * 70)
+
+
+class FakeGCode(object):
+    def __init__(self):
+        self.messages = []
+
+    def respond_info(self, msg):
+        self.messages.append(msg)
+
+
+class RecordingPrinter(FakePrinter):
+    def __init__(self):
+        self.gcode = FakeGCode()
+
+    def lookup_object(self, name, default=None):
+        if name == 'gcode':
+            return self.gcode
+        return default
+
+
+class FakeHomingState(object):
+    def __init__(self, axes):
+        self.axes = list(axes)
+
+    def get_axes(self):
+        return list(self.axes)
+
+
+class FakeDCModule(object):
+    def __init__(self, log):
+        self.log = log
+
+    def home(self, homing_state, axis):
+        self.log.append('idex:%d' % (axis,))
+
+
+def home_with(kin, requested, dual_carriage_axis=None):
+    """Run the real _do_home, recording which step ran when."""
+    log = []
+    kin.printer = RecordingPrinter()
+    kin.home_axis = lambda hs, axis, rail=None: log.append(
+        'axis:' + (axis.name if isinstance(axis, ak.Axis)
+                   else kin.axes[axis].name))
+    kin.home_vertical_axes_together = lambda hs, vertical: log.append(
+        'together:' + "".join([a.name for a in vertical]))
+    kin.dual_carriage_axis = dual_carriage_axis
+    kin.dc_module = None
+    if dual_carriage_axis is not None:
+        kin.dc_module = FakeDCModule(log)
+    kin._do_home(FakeHomingState(requested))
+    return log
+
+
+kin = build_kin(XY3Z_AXES, XY3Z_GROUPS)
+log = home_with(kin, [0, 1, 2, 3, 4])
+print("    G28            %s" % (log,))
+bed = [i for i, e in enumerate(log) if e in ('axis:z', 'axis:a', 'axis:b')]
+gantry = [i for i, e in enumerate(log) if e in ('axis:x', 'axis:y')]
+ok(bed and gantry and max(bed) < min(gantry),
+   "a bare G28 homes every bed motor before it touches the gantry")
+ok(log[0] == 'together:zab',
+   "the coordinated fast pass comes first (%s)" % (log[0],))
+ok(log[1:4] == ['axis:z', 'axis:a', 'axis:b'],
+   "and each bed motor is then homed individually for precision")
+ok(log[4:] == ['axis:x', 'axis:y'],
+   "with the gantry last, in roster order")
+
+# Asking for the gantry alone must not start a bed home: the caller
+# that re-homes X and Y mid-print depends on the bed staying put.
+log = home_with(kin, [0, 1])
+print("    G28 X Y        %s" % (log,))
+ok(log == ['axis:x', 'axis:y'],
+   "G28 X Y homes only the gantry")
+
+# One bed motor on its own gets no coordinated pass - there is nothing
+# to coordinate it with, and the fast move would tilt the plate.
+log = home_with(kin, [3])
+print("    G28 A          %s" % (log,))
+ok(log == ['axis:a'],
+   "G28 A homes that motor alone, with no coordinated pass")
+log = home_with(kin, [2, 3])
+print("    G28 Z A        %s" % (log,))
+ok(log == ['axis:z', 'axis:a'],
+   "G28 Z A homes two motors without the coordinated pass either")
+
+# The dual carriage axis is the idex module's to home, because both
+# carriages have to be homed in the right order.
+log = home_with(kin, [0, 1, 2, 3, 4], dual_carriage_axis=0)
+print("    G28 with idex  %s" % (log,))
+ok('idex:0' in log and 'axis:x' not in log,
+   "X is handed to the idex module rather than homed directly")
+bed = [i for i, e in enumerate(log) if e in ('axis:z', 'axis:a', 'axis:b')]
+ok(max(bed) < log.index('idex:0'),
+   "and the bed is still homed first")
+
+# An axis with no endstop is skipped rather than failing the G28
+kin_r = build_kin(XY3Z_AXES + [('r', ak.ROTARY, -360., 360.)],
+                  XY3Z_GROUPS + [(5,)])
+kin_r.axes[5].can_home = False
+log = home_with(kin_r, [0, 1, 2, 3, 4, 5])
+print("    G28 with R     %s" % (log,))
+ok('axis:r' not in log,
+   "a rotary axis with no endstop is skipped, not homed")
+ok(log[-2:] == ['axis:x', 'axis:y'],
+   "and the rest of the order is unchanged")
+
 
 print()
 if FAIL:

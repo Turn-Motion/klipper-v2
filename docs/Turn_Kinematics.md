@@ -382,6 +382,78 @@ values and pins what each check admits and refuses, including that
 mm and refuses them at the old 15. Run it before switching the checks
 on, to see what they will permit.
 
+### Tools
+
+A machine with more than one nozzle declares its tools in
+`[tool_changer]` and one `[tool <name>]` section each, rather than in a
+pair of hand-written `T0`/`T1` macros:
+
+```
+[tool_changer]
+reference: T0            # the tool the offsets are measured from
+clearance: 2.0           # bed drops this far before a carriage moves
+clearance_speed: 16.7
+park_speed: 33.3
+
+[tool T0]
+carriage: x              # rail name, as SET_DUAL_CARRIAGE takes it
+extruder: extruder
+park: -32.0              # where this carriage waits while idle
+offset: 0, 0, 0, 0, 0    # one entry per kinematic axis
+retract_length: 2        # optional, needs [firmware_retraction]
+retract_speed: 20
+unretract_extra_length: 0
+unretract_speed: 10
+```
+
+`TOOL_CHANGE TOOL=<name>` performs a change; the `T0`/`T1` macros are
+one line each and call it. `TOOL_LIST` prints the roster, and
+`printer.tool_changer` reports it in status.
+
+Three decisions in that config are worth stating, because a macro
+written the obvious way gets each of them wrong:
+
+**Offsets are absolute and applied as a difference.** Each tool's
+`offset` is measured against the reference tool. A change applies
+`incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form, so
+babystepping, `Z_TILT_ADJUST`'s corrections and anything else already in
+the offset survive it - an absolute `SET_GCODE_OFFSET Z=<n>` would
+discard all of them. It also means one row per tool instead of a table
+of pairwise adjustments, which grows as *N*(*N*-1) and drifts the moment
+one entry is wrong.
+
+**The bed offsets of a tool must be equal.** The differences between the
+bed motors *are* the bed's tilt, not a nozzle height, so unequal entries
+would tilt the plate on a tool change and wreck every non-planar pose.
+`[tool_changer]` refuses them at startup.
+
+**Carriages are named, never numbered.** `SET_DUAL_CARRIAGE
+CARRIAGE=0|1` only resolves on a machine with exactly two carriages, so
+a numbered macro stops working on the day a third tool is fitted.
+
+The change sequence is: wait for the queue to drain, lift the bed away
+from the nozzles by `clearance` (every bed motor by the same delta, so a
+tilt correction is carried rather than levelled out, and skipped if
+there is no headroom left), park every other carriage on the same axis
+at its own `park`, make the target's carriage the axis, and then - only
+if the extruder actually differs - disable the other extruders'
+steppers, `ACTIVATE_EXTRUDER`, `G92 E0` and `SET_RETRACTION`. The
+carriage is asserted on *every* change, including a change to the tool
+that is already loaded: that is what repairs the state after a `G28` or
+a hand-typed `SET_DUAL_CARRIAGE`.
+
+The active tool is state the module holds, not something inferred from
+whichever extruder is selected. The two can disagree - a bare
+`ACTIVATE_EXTRUDER` moves one without the other - and the offset
+arithmetic has to follow the tool. A disagreement is reported, never
+silently corrected. The module also wraps `G28` and re-asserts the
+active tool's carriage afterwards, because homing leaves the carriage it
+homed last active; without that, a bare `G28` mid-print hands the rest
+of the file to the wrong nozzle.
+
+Every change writes one line to `klippy.log`, so a field log says which
+nozzle printed which part of a file.
+
 ## 5. What changes for the operator
 
 | Area | Difference from upstream |
@@ -390,11 +462,12 @@ on, to see what they will permit.
 | `M114`, `GET_POSITION` | Report every axis in the roster. |
 | `SET_VELOCITY_LIMIT` | Adds `Z_VELOCITY=` and `Z_ACCEL=` for the shared vertical limits. |
 | `SET_KINEMATIC_POSITION` | Takes a parameter per axis; `SET_HOMED` / `CLEAR_HOMED` follow the roster. |
-| `G28` | Homes the bed axes first (coordinated fast approach, then each individually), then X and Y, then anything else with an endstop. |
+| `G28` | Homes the bed axes first (coordinated fast approach, then each individually), then X and Y, then anything else with an endstop. On a multi-tool machine it then restores the active tool's carriage. |
 | `Z_TILT_ADJUST` | Corrects the three bed motors in one coordinated move and applies session g-code offsets so they all report the same coordinate. Offsets reset on the next `G28`. |
 | Probing | Lifts and descents move every bed motor by the same delta, so a tilt correction survives them. `probe_travel_limit` (default `max(-1.5, position_min)`) bounds a descent. |
 | Extrusion | `max_extrude_cross_section` is **not enforced**, only logged: the move distance includes bed travel, so the ratio is not meaningful on this machine. |
 | Status | `toolhead.position`, `axis_minimum` and `axis_maximum` carry every axis; `homed_axes` uses the roster letters. With the carriages fitted, `bed_joint_carriages` reports their positions. |
+| Tools | `TOOL_CHANGE TOOL=<name>` and `TOOL_LIST` on a machine with `[tool_changer]`; `T0`/`T1` are one-line macros over them. |
 
 ## 6. Known limitations
 
@@ -410,6 +483,15 @@ the bed, which is what a babystep control sends. Macros work around it by
 naming every bed axis. Propagating a z offset to the other bed axes at the
 `gcode_move` level would fix babystepping, propagating only to axes the
 command did not name so that macros setting all of them stay correct.
+
+**One extra carriage per axis.** `[tool_changer]` addresses carriages by
+name and parks every other carriage sharing an axis, so its own roster
+has no limit. The kinematics underneath still take a single
+`[dual_carriage]` section, so two tools per axis is the most that can be
+configured today. A third needs the carriage roster in
+`axis_kinematics.py` generalised the way `generic_cartesian.py` already
+loads its `[carriage ...]` sections; `idex_modes.DualCarriages` is
+already list-shaped and needs no change.
 
 ## 7. Extending it
 
