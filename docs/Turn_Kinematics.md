@@ -52,7 +52,8 @@ be combined because each owns its own copy of that core.
 Generalising instead puts the machine-specific part in a declaration and
 leaves the shared part upstream-shaped, working for three axes as well as
 for six. One repository, one build and one firmware serve every machine,
-and `printer.cfg` selects between them. Stock Klipper kinematics keep
+and the machine's `printer.cfg` selects between them. Stock Klipper
+kinematics keep
 running from the same build, which is what makes the point above about
 upstream's tests true.
 
@@ -242,6 +243,15 @@ They are excluded from the bed stepper set, so z_tilt and probing never
 mistake them for bed motors.
 
 ## 4. Configuration
+
+Each real machine keeps its config in a folder of its own under
+[`printers/`](../printers/) - `printers/turn-v4/printer.cfg` and the
+files it includes. Those are reference copies of what is on the Pi, so a
+difference between the two is a bug in one of them. The worked examples
+in [`config/`](../config/) show how to configure a *flavour* rather than
+a machine, and the profiles in [`sim/`](../sim/) are there to be run in a
+container with no hardware attached. `printers/README.md` states the
+convention and how to add the next machine.
 
 ### Baseline: `cartesianxy3z`
 

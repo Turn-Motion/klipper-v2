@@ -1,0 +1,69 @@
+# Machine configs, one folder per printer
+
+Every printer this fork runs gets its own folder here, holding the
+`printer.cfg` that machine boots from and any file it includes:
+
+```
+printers/
+  turn-v4/
+    printer.cfg      the machine
+    uv.cfg           the derived U/V bed joint carriages and their board
+```
+
+The folder is the unit, not the file. A machine's config is never one
+file - it pulls in a board overlay, a probe config, Mainsail's macros -
+and keeping those together is what makes a config readable, diffable
+against the Pi, and safe to copy to a second machine of the same kind.
+
+## What belongs here, and what does not
+
+**Here:** configs for real machines, with real serials, real endstop
+positions and the values that machine is actually running. These are
+reference copies of what is on the Pi, so a change on the machine is
+expected to land here as a commit, and a difference between the two is
+a bug in one of them.
+
+**Not here:** the worked examples under [`config/`](../config/), which
+show how to configure a *flavour* rather than a machine, and the
+simulator profiles under [`sim/`](../sim/), which exist to be run in a
+container with no hardware attached.
+
+## Files the Pi has and this repo does not
+
+A machine config includes files that are not fork code and are not
+tracked here - `mainsail.cfg` comes with Mainsail, and `probe.cfg`
+carries probe settings that are calibrated per machine. The `[include]`
+lines stay in `printer.cfg`, so the folder is not loadable as it stands;
+it is the fork's half of the machine's config, not the whole of it.
+
+## Adding a printer
+
+Make the folder, put its `printer.cfg` in it, and add a row to the table
+above. If the new machine is a variant of one that is already here -
+same frame, one axis added - prefer a thin config that includes the
+other one and overrides only what differs, the way
+[`config/rotary-axis.cfg`](../config/rotary-axis.cfg) and
+[`sim/printer.sim.rotary.cfg`](../sim/printer.sim.rotary.cfg) do.
+Klipper applies include overrides linearly, so the last word wins and
+the base config needs no edit.
+
+## Turn V4
+
+`turn-v4/` matches the machine as of 2026-12-09, ported to this build.
+Two things differ from the config the machine booted that day, both
+deliberate:
+
+- **`kinematics: cartesianxy3z` plus `[bed_joint_carriages]`**, where
+  the machine ran `cartesianxy3z2h` with `[stepper_u]`/`[stepper_v]` as
+  real homed axes. The hardware is the same; on this build the carriage
+  positions are *derived* from the commanded bed pose instead of being
+  commanded and homed. See `uv.cfg`.
+- **`[tool_changer]` plus a `[tool ...]` section per tool**, where the
+  machine had hand-written `T0`/`T1` macros. The offsets are the same
+  measured numbers, held absolute and applied as a difference.
+
+`[bed_joint_calibrate]`, `[home_check]` and `[print_journal]` are
+commented out: those modules are on the branch
+`feature/turnv4-print-tools`, not on this one, and klippy refuses to
+start on a section whose module is missing. The settings are kept
+verbatim because they were measured on this machine.
