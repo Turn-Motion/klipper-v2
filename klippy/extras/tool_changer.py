@@ -44,7 +44,7 @@
 #   carriage: x             # rail name, as SET_DUAL_CARRIAGE takes it
 #   extruder: extruder
 #   park: -33.05            # where this carriage waits while idle
-#   offset: 0, 0, 0, 0, 0   # one entry per kinematic axis
+#   offset: 0, 0, 0, 0, 0   # per kinematic axis; missing ones are zero
 #   retract_length: 2
 #   retract_speed: 20
 #   unretract_extra_length: 0
@@ -85,7 +85,8 @@ class Tool:
                 % (self.full_name, self.carriage_name))
         # Offsets are stored absolute, against the reference tool.  The
         # length is checked against the axis count at connect time,
-        # because the kinematics do not exist yet.
+        # because the kinematics do not exist yet.  Fewer entries than
+        # the machine has axes is allowed; see get_offset.
         self.offset = config.getfloatlist('offset', None)
         self.retraction = []
         for option, param in RETRACT_PARAMS:
@@ -97,9 +98,13 @@ class Tool:
         self.axis = None
 
     def get_offset(self, axis_count):
-        if self.offset is None:
-            return [0.] * axis_count
-        return list(self.offset)
+        # Missing trailing axes are zero.  A tool's nozzle sits at an
+        # offset in the axes that carry it; an axis added to the roster
+        # later - a rotary table, say - is not somewhere the nozzle
+        # "is", so adding one must not invalidate every tool section.
+        offset = list(self.offset or [])
+        offset += [0.] * (axis_count - len(offset))
+        return offset
 
 
 class ToolChanger:
@@ -188,10 +193,10 @@ class ToolChanger:
                                          tool.extruder_name))
             seen_extruders[tool.extruder_name] = tool.full_name
             if tool.offset is not None \
-                    and len(tool.offset) != self.axis_count:
+                    and len(tool.offset) > self.axis_count:
                 raise config_error(
-                    "[%s] offset: has %d entries, but this machine has %d"
-                    " kinematic axes (%s).  Give one entry per axis."
+                    "[%s] offset: has %d entries, but this machine has only"
+                    " %d kinematic axes (%s)."
                     % (tool.full_name, len(tool.offset), self.axis_count,
                        axis_names.upper()))
             offset = tool.get_offset(self.axis_count)

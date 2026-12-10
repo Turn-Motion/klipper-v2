@@ -732,9 +732,26 @@ print("    unequal bed offsets   %s" % (err,))
 ok(err is not None and 'tilt' in err,
    "bed offsets that differ between the bed motors are refused")
 
+err = build_failing(
+    overrides={'tool T1': {'offset': [0., -6., 0.4, 0.4, 0.4, 0.4]}})
+ok(err is not None and 'only' in err,
+   "an offset with more entries than the machine has axes is refused")
+
+# A SHORT offset is legal - the missing axes are zero - because adding an
+# axis to the roster must not invalidate every tool section.  The bed
+# rule still catches a truncation that drops a bed axis, which is the
+# mistake a strict arity check was really guarding against.
+err = build_failing(overrides={'tool T1': {'offset': [0., -6.]}})
+ok(err is None,
+   "an offset shorter than the roster loads, padding the rest with zero")
 err = build_failing(overrides={'tool T1': {'offset': [0., -6., 0.4]}})
-ok(err is not None and 'kinematic axes' in err,
-   "an offset with the wrong number of entries is refused")
+ok(err is not None and 'tilt' in err,
+   "but one truncated mid-bed is still caught by the equal-bed rule")
+
+m_short = build_printer(overrides={'tool T1': {'offset': [0., -6.]}})
+m_short.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
+ok(offsets(m_short) == [0., -6., 0., 0., 0.],
+   "and the padded axes really are zero (%s)" % (offsets(m_short),))
 
 err = build_failing(overrides={'tool T1': {'carriage': 'nonexistent'}})
 ok(err is not None and 'does not exist' in err,

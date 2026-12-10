@@ -409,7 +409,7 @@ park_speed: 33.3
 carriage: x              # rail name, as SET_DUAL_CARRIAGE takes it
 extruder: extruder
 park: -32.0              # where this carriage waits while idle
-offset: 0, 0, 0, 0, 0    # one entry per kinematic axis
+offset: 0, 0, 0, 0, 0    # per kinematic axis; missing ones are zero
 retract_length: 2        # optional, needs [firmware_retraction]
 retract_speed: 20
 unretract_extra_length: 0
@@ -431,6 +431,15 @@ the offset survive it - an absolute `SET_GCODE_OFFSET Z=<n>` would
 discard all of them. It also means one row per tool instead of a table
 of pairwise adjustments, which grows as *N*(*N*-1) and drifts the moment
 one entry is wrong.
+
+**A short offset is padded, a long one is refused.** A tool's nozzle
+sits at an offset in the axes that carry it, so an axis added to the
+roster later - a rotary table, say - is not somewhere the nozzle "is",
+and adding one must not invalidate every `[tool ...]` section. Missing
+trailing entries are therefore zero. The strictness that matters is kept
+by the rule below: an offset truncated in the middle of the bed axes is
+still refused, which is the mistake an exact-arity check was really
+guarding against.
 
 **The bed offsets of a tool must be equal.** The differences between the
 bed motors *are* the bed's tilt, not a nozzle height, so unequal entries
