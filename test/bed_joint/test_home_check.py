@@ -129,16 +129,17 @@ class Gcode:
         self.toolhead = None
 
     def run_script_from_command(self, script):
-        """G28 of X/Y: the coordinates become physical again."""
         self.scripts.append(script)
-        if not script.startswith('G28'):
-            return                  # SAVE/RESTORE_DUAL_CARRIAGE_STATE
-        th = self.toolhead
-        self.scripts.append(('bed at G28', th.get_position()[2:5]))
-        for word in script.split()[1:]:
-            axis = 'XY'.index(word)
-            th.physical[axis] = [-33.55, -95.65][axis]
-            th.mapping[axis] = 0.
+        if script.split()[0] == 'G28':
+            # REHOME_XY must never come this way.  On a machine with
+            # [homing_override] the G28 COMMAND is replaced wholesale,
+            # and the override is all-or-nothing: naming one axis still
+            # runs the whole script, which on TurnRot disables the
+            # rotary stepper, homes every axis, prompts the operator and
+            # PAUSEs the print file.  Homing goes through [homing].
+            raise AssertionError(
+                "sent %r as a g-code command instead of calling"
+                " homing.home_axes()" % (script,))
 
 
     def register_command(self, name, func, desc=None):
@@ -146,6 +147,24 @@ class Gcode:
 
     def respond_info(self, msg, log=True):
         self.lines.append(msg)
+
+
+class Homing:
+    """Stands in for [homing]'s PrinterHoming.home_axes()."""
+
+    def __init__(self, printer):
+        self.printer = printer
+        self.calls = []            # (axis indices, bed position at the time)
+
+    def home_axes(self, axes=None):
+        th = self.printer.toolhead
+        if axes is None:
+            axes = list(range(5))
+        self.calls.append((list(axes), th.get_position()[2:5]))
+        for axis in axes:
+            if axis < 2:
+                th.physical[axis] = [-33.55, -95.65][axis]
+                th.mapping[axis] = 0.
 
 
 class GcodeMove:
@@ -186,9 +205,11 @@ class Printer:
         self.gcode = Gcode()
         self.gcode.toolhead = self.toolhead
         self.gcode_move = GcodeMove()
+        self.homing = Homing(self)
         self.objects = {'toolhead': self.toolhead, 'gcode': self.gcode,
                         'virtual_sdcard': self.sd,
-                        'gcode_move': self.gcode_move}
+                        'gcode_move': self.gcode_move,
+                        'homing': self.homing}
 
     def get_reactor(self):
         return Reactor()
@@ -363,8 +384,10 @@ class RehomeXYTest(unittest.TestCase):
         th.physical[1] -= 12.
         believed = th.get_position()
         check.cmd_REHOME_XY(Gcmd(printer.gcode))
-        self.assertEqual(printer.gcode.scripts[0], 'G28 X Y')
-        self.assertEqual(printer.gcode.scripts[1][1], [350., 350., 350.])
+        # X and Y by index, and nothing else - and the bed was already
+        # down when the homing ran.
+        self.assertEqual(printer.homing.calls,
+                         [([0, 1], [350., 350., 350.])])
         self.assertEqual(th.mapping[:2], [0., 0.])
         # the nozzle is now physically where the file thought it was
         self.assertEqual(th.physical[:5], believed[:5])
@@ -375,8 +398,8 @@ class RehomeXYTest(unittest.TestCase):
         th = printer.toolhead
         th.physical = [210., 140., 92., 400., 92., 0.]
         check.cmd_REHOME_XY(Gcmd(printer.gcode, AXES='Y'))
-        self.assertEqual(printer.gcode.scripts[0], 'G28 Y')
-        self.assertEqual(printer.gcode.scripts[1][1], [350., 400., 350.])
+        self.assertEqual(printer.homing.calls,
+                         [([1], [350., 400., 350.])])
         self.assertEqual(th.physical[:5], [210., 140., 92., 400., 92.])
 
     def test_dual_carriage_state_is_restored(self):
@@ -385,15 +408,14 @@ class RehomeXYTest(unittest.TestCase):
         printer, check, _ = make()
         printer.toolhead.kin.dc_module = object()
         check.cmd_REHOME_XY(Gcmd(printer.gcode))
-        cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
-        self.assertEqual(cmds, [
-            'SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy', 'G28 X Y',
+        self.assertEqual(printer.gcode.scripts, [
+            'SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy',
             'RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0'])
+        self.assertEqual(printer.homing.calls[0][0], [0, 1])
         # Y alone does not touch the carriages
         printer.gcode.scripts = []
         check.cmd_REHOME_XY(Gcmd(printer.gcode, AXES='Y'))
-        cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
-        self.assertEqual(cmds, ['G28 Y'])
+        self.assertEqual(printer.gcode.scripts, [])
 
     def test_the_carriage_goes_back_when_the_homing_fails(self):
         # The restore has to run on the way out of a failed G28 too.
@@ -402,20 +424,34 @@ class RehomeXYTest(unittest.TestCase):
         # on with T0's carriage.
         printer, check, _ = make()
         printer.toolhead.kin.dc_module = object()
-        real = printer.gcode.run_script_from_command
 
-        def failing(script):
-            real(script)
-            if script.startswith('G28'):
-                raise Error("endstop still triggered after retract")
+        def failing(axes=None):
+            raise Error("endstop still triggered after retract")
 
-        printer.gcode.run_script_from_command = failing
+        printer.homing.home_axes = failing
         with self.assertRaises(Error):
             check.cmd_REHOME_XY(Gcmd(printer.gcode))
-        cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
-        self.assertEqual(cmds, [
-            'SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy', 'G28 X Y',
+        self.assertEqual(printer.gcode.scripts, [
+            'SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy',
             'RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0'])
+
+    def test_homing_does_not_go_through_the_g28_command(self):
+        # [homing_override] replaces the G28 COMMAND and is
+        # all-or-nothing: naming one axis still runs the whole override
+        # script.  On TurnRot that script homes every axis, prompts the
+        # operator to mount the rotary guides and then PAUSEs the print
+        # file, so a mid-print re-home of X and Y that went via the
+        # command would stop the print and wait for a human.
+        # REHOME_XY therefore calls homing.home_axes() directly.
+        printer, check, _ = make()
+        override_ran = []
+        printer.gcode.register_command(
+            'G28', lambda gcmd: override_ran.append(True))
+        check.cmd_REHOME_XY(Gcmd(printer.gcode))
+        self.assertEqual(override_ran, [])
+        self.assertEqual([c[0] for c in printer.homing.calls], [[0, 1]])
+        self.assertEqual(
+            [s for s in printer.gcode.scripts if s.startswith('G28')], [])
 
     def test_refuses_unhomed_and_bad_axes(self):
         printer, check, _ = make()

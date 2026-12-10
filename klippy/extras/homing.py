@@ -356,19 +356,23 @@ class PrinterHoming:
             raise self.printer.command_error(
                 "Probe triggered prior to movement")
         return epos
-    def cmd_G28(self, gcmd):
-        # Move to origin (only the axes the kinematics actually has)
+    def home_axes(self, axes=None):
+        # Home the given kinematic axes, by index; None means all of
+        # them.  This is the body of G28, split out so that code which
+        # needs to home a specific set of axes can ask for exactly that.
+        #
+        # Calling G28 as a g-code command is NOT equivalent: a machine
+        # with [homing_override] replaces that command wholesale, and
+        # the override is all-or-nothing - naming one axis runs the
+        # whole override script.  So a caller that re-homes X and Y
+        # mid-print and must not disturb the bed has to come in here
+        # rather than through the command.
         toolhead = self.printer.lookup_object('toolhead')
         kin = toolhead.get_kinematics()
-        kin_axes = toolhead.get_axis_names()
-        axes = []
-        for pos, axis in enumerate(kin_axes):
-            if gcmd.get(axis.upper(), None) is not None:
-                axes.append(pos)
-        if not axes:
-            axes = list(range(len(kin_axes)))
+        if axes is None:
+            axes = list(range(toolhead.get_axis_count()))
         homing_state = Homing(self.printer)
-        homing_state.set_axes(axes)
+        homing_state.set_axes(list(axes))
         try:
             kin.home(homing_state)
         except self.printer.command_error:
@@ -377,6 +381,18 @@ class PrinterHoming:
                     "Homing failed due to printer shutdown")
             self.printer.lookup_object('stepper_enable').motor_off()
             raise
+    def axes_from_command(self, gcmd):
+        # The kinematic axes a G28-style command names, by index.  An
+        # empty result means "every axis", which is what a bare G28 is.
+        toolhead = self.printer.lookup_object('toolhead')
+        axes = []
+        for pos, axis in enumerate(toolhead.get_axis_names()):
+            if gcmd.get(axis.upper(), None) is not None:
+                axes.append(pos)
+        return axes
+    def cmd_G28(self, gcmd):
+        # Move to origin (only the axes the kinematics actually has)
+        self.home_axes(self.axes_from_command(gcmd) or None)
 
 def load_config(config):
     return PrinterHoming(config)

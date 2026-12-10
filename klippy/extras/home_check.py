@@ -350,8 +350,23 @@ class HomeCheck:
         if dual:
             gcode.run_script_from_command(
                 "SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy")
+        # Home through PrinterHoming rather than by sending G28.  A
+        # machine with [homing_override] replaces the G28 COMMAND, and
+        # that override is all-or-nothing: naming one axis still runs
+        # the whole override script.  On TurnRot that script disables
+        # the rotary stepper, homes EVERY axis with a bare G28, prompts
+        # the operator to mount the rotary guides and then PAUSEs the
+        # print file.  None of that is what a mid-print re-home of X and
+        # Y asked for.  home_axes() is the body of G28 with no command
+        # dispatch in front of it.
+        phoming = self.printer.lookup_object('homing')
+        indices = [axis_roster.get_axis_index(self.printer, a.lower())
+                   for a in axes]
+        if any(i is None for i in indices):
+            raise gcmd.error("REHOME_XY: this machine has no %s axis"
+                             % (axes,))
         try:
-            gcode.run_script_from_command("G28 " + " ".join(axes))
+            phoming.home_axes(indices)
         finally:
             # G28 X leaves carriage 0 active whether it succeeded or not,
             # so the restore belongs here rather than after the homing: a
