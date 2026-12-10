@@ -98,10 +98,13 @@ class PrintJournal:
         self.reference = config.get('reference_extruder', 'extruder')
         self.calibrate_cmd = config.get('calibrate_command',
                                         'CALIBRATE_Z_OFFSET').upper()
-        self.tool_offsets = {self.reference: [0.] * 5}
+        # One value per kinematic axis.  How many that is comes from the
+        # roster, which is not known until the toolhead exists, so the
+        # arity is checked at ready rather than here.
+        self.tool_offsets = {}
         for option in config.get_prefix_options('tool_offset_'):
             name = option[len('tool_offset_'):]
-            self.tool_offsets[name] = config.getfloatlist(option, count=5)
+            self.tool_offsets[name] = config.getfloatlist(option)
         extra = [c.strip().upper() for c in config.get('commands', '')
                  .split(',') if c.strip()]
         self.tracked = TRACKED + [self.calibrate_cmd] + extra
@@ -116,7 +119,9 @@ class PrintJournal:
         self.last_offset = None  # offset when the journal last looked
         self.last_state = None
         self.line_cache = (None, 0, 0)
-        self.naxes = 5           # kinematic axes, from the roster at ready
+        # Both replaced from the roster at ready; these are the baseline
+        # flavour's values, used only if something reads them before then.
+        self.naxes = 5
         self.bed_axes = [2, 3, 4]
         self.printer.register_event_handler("klippy:ready", self._ready)
         self.printer.register_event_handler("klippy:shutdown", self._shutdown)
@@ -236,6 +241,14 @@ class PrintJournal:
     def _ready(self):
         self.naxes = axis_roster.get_axis_count(self.printer)
         self.bed_axes = axis_roster.get_bed_axes(self.printer)
+        self.tool_offsets.setdefault(self.reference, [0.] * self.naxes)
+        for name, offsets in self.tool_offsets.items():
+            if len(offsets) != self.naxes:
+                raise self.printer.config_error(
+                    "print_journal: tool_offset_%s needs one value per"
+                    " kinematic axis (%s), got %d"
+                    % (name, axis_roster.get_axis_names(
+                        self.printer).upper(), len(offsets)))
         self._open()
         gcode = self.printer.lookup_object('gcode')
         self.gcode = gcode

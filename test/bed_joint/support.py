@@ -15,6 +15,17 @@ REPO = os.path.join(HERE, '..', '..')
 sys.path.insert(0, os.path.join(REPO, 'klippy', 'extras'))
 sys.path.insert(0, os.path.join(REPO, 'test', 'reference'))
 
+# command.py asks the axis roster which axes carry the bed, and that helper
+# lives beside klippy.py rather than in extras.  Import it here, with
+# klippy/ on the path only for as long as that takes, so the package under
+# test imports the real one without klippy/ shadowing anything afterwards.
+_KLIPPY = os.path.join(REPO, 'klippy')
+sys.path.insert(0, _KLIPPY)
+try:
+    import axis_roster                                         # noqa: F401
+finally:
+    sys.path.remove(_KLIPPY)
+
 from bed_joint_calibrate import fit as fitting                   # noqa: E402
 from bed_joint_calibrate.geometry import Geometry                # noqa: E402
 from bed_joint_calibrate.plan import (                           # noqa: E402

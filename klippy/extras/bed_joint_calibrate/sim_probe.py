@@ -1,15 +1,23 @@
 # Simulated probe contact, for running BED_JOINT_CALIBRATE without a bed
 #
-# SIMULATION ONLY - never configure this on a real printer.  With a
-# [bed_joint_sim_probe] section present, the calibration command uses this
-# object's probe session (the same interface as probe.py's) instead of the
+# SIMULATION ONLY - never configure this on a real printer.  Klipper cannot
+# tell whether a bed is present, so the section has to say so itself: without
+# 'no_physical_bed: True' it refuses to load.  That is deliberate.  A section
+# left behind after a sim run would fit the calibration to invented contacts
+# and BED_JOINT_APPLY would then write invented endstops to the real rails;
+# the only other trace is "simulated" in the probe log.
+#
+# With the section present, the calibration command uses this object's
+# probe session (the same interface as probe.py's) instead of the
 # printer's probe: it computes where the bed would touch the probe and
 # moves there, one sample per probe.  The "true" machine is this section's
 # geometry, which is deliberately different from the configured one, so
 # the fit has something to find.  Everything else (toolhead moves, limits,
-# log, fit, APPLY) runs for real.
+# log, fit) runs for real; BED_JOINT_APPLY is the exception - it refuses to
+# write or stage a fit that came from here unless given FORCE=1.
 #
 #   [bed_joint_sim_probe]
+#   no_physical_bed: True     # required: this machine has no bed to probe
 #   # True pivots, world coordinates with the bed level:
 #   #a_x: -23.55
 #   #a_y: 17.6
@@ -37,6 +45,9 @@ import random
 
 from .geometry import BedModel, Geometry
 
+SECTION = 'bed_joint_sim_probe'
+# The option that has to be set for this section to load at all.
+CONFIRM = 'no_physical_bed'
 AXIS_Z, AXIS_A, AXIS_B = 2, 3, 4
 BED_CENTRE = (300.0, 150.0)
 BED_HALF_SIZE = (300.0, 150.0)
@@ -110,6 +121,13 @@ class StandInProbe:
 class SimulatedProbe(StandInProbe):
     def __init__(self, config):
         StandInProbe.__init__(self, config.get_printer())
+        if not config.getboolean(CONFIRM, False):
+            raise config.error(
+                "[%s] computes probe contacts instead of sensing them, so"
+                " every number a run with it produces is invented: it is for"
+                " the simulator only. Delete the section, or set '%s: True'"
+                " to state that this machine has no bed to probe."
+                % (SECTION, CONFIRM))
         self.pivots = {field: config.getfloat(option, default)
                        for option, field, default in TRUE_GEOMETRY}
         self.switches = {field: (axis, config.getfloat(option, default))

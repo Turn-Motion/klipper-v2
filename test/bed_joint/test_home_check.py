@@ -395,6 +395,28 @@ class RehomeXYTest(unittest.TestCase):
         cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
         self.assertEqual(cmds, ['G28 Y'])
 
+    def test_the_carriage_goes_back_when_the_homing_fails(self):
+        # The restore has to run on the way out of a failed G28 too.
+        # Without it a re-home that threw - a switch that did not release,
+        # say - would leave carriage 0 active and a T1 print would carry
+        # on with T0's carriage.
+        printer, check, _ = make()
+        printer.toolhead.kin.dc_module = object()
+        real = printer.gcode.run_script_from_command
+
+        def failing(script):
+            real(script)
+            if script.startswith('G28'):
+                raise Error("endstop still triggered after retract")
+
+        printer.gcode.run_script_from_command = failing
+        with self.assertRaises(Error):
+            check.cmd_REHOME_XY(Gcmd(printer.gcode))
+        cmds = [s for s in printer.gcode.scripts if isinstance(s, str)]
+        self.assertEqual(cmds, [
+            'SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy', 'G28 X Y',
+            'RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0'])
+
     def test_refuses_unhomed_and_bad_axes(self):
         printer, check, _ = make()
         printer.toolhead.homed = 'xy'

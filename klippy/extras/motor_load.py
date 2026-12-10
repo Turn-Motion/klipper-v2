@@ -12,6 +12,11 @@
 #   stealth         1 = the driver was in stealthChop for this sample (then
 #                   read pwm_*, not sg_result).
 #   stst            1 = the motor was standing still.
+# Check which of those actually apply to the machine before reading a log: a
+# driver whose stealthchop_threshold is set so high that it never leaves
+# stealthChop (999999, as on every TurnV4 driver) has no valid sg_result on a
+# TMC5160/2130 in any row.  The 'stealth' column says so per sample; where it
+# is 1, pwm_scale_sum and pwm_scale_auto are the only load hints in the row.
 #
 # Each row is one sample of every listed driver, with the wall time, the
 # file line last sent to the motors (line_sent; the nozzle is at or just
@@ -21,10 +26,13 @@
 #
 # Sampling reads the registers over SPI/UART from the host, a few ms each, so
 # the rate is limited (default 5 rows/s): short bumps between samples are
-# missed.
+# missed.  Each sample is one blocking register read per register per driver
+# - six drivers over a bit-banged software SPI bus is a dozen synchronous
+# round-trips on the host event loop, in the middle of a print - so the
+# interval has a floor (MIN_INTERVAL) rather than going as low as it likes.
 #
 # Commands:
-#   MOTOR_LOAD_START [INTERVAL=0.2]   start a new CSV
+#   MOTOR_LOAD_START [INTERVAL=0.2]   start a new CSV (INTERVAL minimum 0.1)
 #   MOTOR_LOAD_STOP
 # With auto: True a CSV is started when a file starts printing and closed
 # when the print ends (complete, cancelled, error); pauses are logged.
@@ -33,7 +41,7 @@
 #   [motor_load]
 #   steppers: stepper_x, stepper_y, dual_carriage, stepper_z, stepper_a,
 #             stepper_b
-#   interval: 0.2                # s between samples
+#   interval: 0.2                # s between samples (minimum 0.1)
 #   auto: True
 #   path: ~/printer_data/logs    # default: klippy.log's directory
 #
@@ -43,11 +51,19 @@ import logging
 import os
 import time
 
+import axis_roster
+
 FIELDS = ['sg_result', 'cs_actual', 'pwm_scale_sum', 'pwm_scale_auto',
           'stealth', 'stst']
 TMC_TYPES = ['tmc5160', 'tmc2130', 'tmc2209', 'tmc2208', 'tmc2240', 'tmc2660']
 END_STATES = ('complete', 'cancelled', 'error', 'standby')
 MAX_ERRORS = 10
+# Shortest sampling interval accepted, in config and in MOTOR_LOAD_START.
+# A sample blocks the reactor for a register read per register per driver, so
+# a short interval spends the host's event loop on diagnostics while the
+# print needs it.  0.1 s is ~10 samples/s, fast enough to see a motor working
+# hard and slow enough to stay out of the way.
+MIN_INTERVAL = 0.1
 
 
 def _short(name):
@@ -61,7 +77,8 @@ class MotorLoad:
         self.names = [s.strip() for s in config.get(
             'steppers', 'stepper_x, stepper_y, dual_carriage, stepper_z,'
             ' stepper_a, stepper_b').split(',') if s.strip()]
-        self.interval = config.getfloat('interval', 0.2, minval=0.02)
+        self.interval = config.getfloat('interval', 0.2,
+                                        minval=MIN_INTERVAL)
         self.auto = config.getboolean('auto', True)
         path = config.get('path', None)
         if path is None:
@@ -111,8 +128,10 @@ class MotorLoad:
             self.reactor.register_timer(self._watch, self.reactor.NOW)
 
     def columns(self):
+        # One position column per kinematic axis, from the roster: five on
+        # the baseline, six where a rotary axis is fitted.
         cols = ['time', 'up', 'state', 'file', 'line_sent', 'line_read',
-                'tool', 'x', 'y', 'z', 'a', 'b']
+                'tool'] + list(axis_roster.get_axis_names(self.printer))
         for short, _, _, regs in self.drivers:
             cols += ['%s_%s' % (short, f) for f in FIELDS
                      if any(f in fs for _, fs in regs)]
@@ -177,8 +196,9 @@ class MotorLoad:
         motion = self.printer.lookup_object('motion_report', None)
         if motion is not None:
             live = motion.get_status(now).get('live_position')
-        live = list(live)[:5] if live is not None else []
-        row += ['%.3f' % v for v in live] + [''] * (5 - len(live))
+        naxes = axis_roster.get_axis_count(self.printer)
+        live = list(live)[:naxes] if live is not None else []
+        row += ['%.3f' % v for v in live] + [''] * (naxes - len(live))
         return row
 
     def read_drivers(self):
@@ -239,7 +259,7 @@ class MotorLoad:
     cmd_MOTOR_LOAD_START_help = "Log the TMC drivers' load readings to CSV"
 
     def cmd_MOTOR_LOAD_START(self, gcmd):
-        interval = gcmd.get_float('INTERVAL', None, minval=0.02)
+        interval = gcmd.get_float('INTERVAL', None, minval=MIN_INTERVAL)
         gcmd.respond_info("MOTOR_LOAD: logging to %s"
                           % self.start(interval))
 

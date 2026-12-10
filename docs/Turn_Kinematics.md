@@ -296,6 +296,15 @@ Two choices, both configurable:
 | `endstop_pin` on `[stepper_r]` | present / absent | Present: `G28` homes R like any axis, and `position_endstop`, `homing_speed` and the rest apply. Absent: R has no home reference, is usable over its range from startup, is skipped by `G28`, and `SET_KINEMATIC_POSITION R=<angle>` redefines its zero. |
 | `motion_mode` on `[stepper_r]` | `coordinated` (default) / `slaved` | `coordinated`: R has its own share of the move time, so a combined move is as slow as its slowest part. `slaved`: the linear axes carry R along and it never lengthens a combined move. R moving on its own works in both modes, and is held to `max_r_velocity` / `max_r_accel` in both. |
 
+**The rotary angle and the bed measurements.** The bed-joint model is a
+function of the three lifts alone, so a rotary axis changes which physical
+points of the plate a planned spot lands on without changing anything the
+fit can see. `BED_JOINT_CALIBRATE` and `BED_JOINT_VERIFY` therefore refuse
+to start until every kinematic axis is referenced and R is at zero, and
+they record R alongside the touches so two runs can be compared. `FORCE=1`
+overrides the angle check. With no `endstop_pin`, R is referenced by
+`SET_KINEMATIC_POSITION R=0` rather than by `G28`, which skips it.
+
 Example: [config/example-cartesianxy3zr.cfg](../config/example-cartesianxy3zr.cfg).
 
 ```gcode
@@ -352,9 +361,26 @@ Add `[CartesianXY3ZSafety]` to override the geometry, or to switch the
 checks off with `disable_safety_checks: True`. It adds the
 `CHECK_CARTESIANXY3Z_SAFETY` and `PREVIEW_MOVE` commands.
 
+One option is worth naming, because its default is deliberately loose:
+while Z sits off the midpoint of A and B, `|A - B|` may not exceed
+`max_ab_discrepancy` (default 300 mm). The default is that large because
+the bed-joint calibration rolls the plate to +-15 degrees, which reaches
+`|A - B|` of about 167 mm; a machine that never runs the calibration can
+set it far lower.
+
 The checks are suspended while homing and probing, because the end
 position of such a move is a travel limit rather than a point the bed
 will actually reach.
+
+Note that the machine configs in this tree - `printer.cfg` and every
+`sim/printer.sim*.cfg` - ship with `disable_safety_checks: True`, so the
+module parses its geometry and then passes every move. Nothing in a sim
+run or a print therefore exercises it. `test/test_safety_checks.py` is
+what does: it drives `check_move` directly against `printer.cfg`'s own
+values and pins what each check admits and refuses, including that
+`max_ab_discrepancy` admits the calibration's +-15 degree poses at 300
+mm and refuses them at the old 15. Run it before switching the checks
+on, to see what they will permit.
 
 ## 5. What changes for the operator
 

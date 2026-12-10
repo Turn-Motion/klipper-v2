@@ -18,6 +18,10 @@ ENDSTOP_OF_OFFSET = {'o_a': 'A', 'o_b': 'B'}
 # exceeds this many sigma of the difference.  With 11 values, 3 keeps the
 # chance of a false 'not converged' near 3%.
 CONVERGENCE_SIGMAS = 3.0
+# A fit of simulated contacts reads exactly like a fit of real ones -
+# residuals, sigmas, CONVERGED - so the report has to say which it is.
+SIMULATED_BANNER = ("*** SIMULATED PROBE: fitted to computed contacts."
+                    " These numbers do not describe this machine. ***")
 
 Change = namedtuple('Change', 'name delta sigma converged')
 
@@ -144,17 +148,22 @@ def config_snippet(geometry: Geometry) -> str:
 # ---- Text report ----
 
 def report_lines(result: FitResult, tolerances=None, previous=None,
-                 truth: Geometry | None = None, endstops=None):
+                 truth: Geometry | None = None, endstops=None,
+                 simulated=False):
     """The human-readable report, one string per line.
 
     previous: the last pass's result dict, to report convergence.
     truth: the known geometry of a simulated machine, to show the errors.
+    simulated: the touches came from [bed_joint_sim_probe], so every number
+        below is invented.  Said at both ends of the report, because a
+        reader who scrolls sees one end or the other.
     """
     tolerances = resolve_tolerances(tolerances)
     rejected = set(over_tolerance(result, tolerances))
-    lines = ["Fit: %d touches, %d iterations, RMS %.4f mm, cond %.3g"
-             % (result.n_touches, result.iterations, result.rms,
-                result.condition)]
+    lines = [SIMULATED_BANNER] if simulated else []
+    lines.append("Fit: %d touches, %d iterations, RMS %.4f mm, cond %.3g"
+                 % (result.n_touches, result.iterations, result.rms,
+                    result.condition))
     header = "%-6s %11s %9s %9s %7s" % ("param", "value", "sig-form",
                                         "sig-boot", "tol")
     lines.append(header + (" %9s" % "error" if truth is not None else ""))
@@ -194,6 +203,8 @@ def report_lines(result: FitResult, tolerances=None, previous=None,
     lines.append("REJECTED: a sigma exceeds its tolerance - check outlier "
                  "poses / drift, or extend the pose plan" if rejected else
                  "ACCEPTED: all sigmas within tolerance")
+    if simulated:
+        lines.append(SIMULATED_BANNER)
     return lines
 
 

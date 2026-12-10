@@ -98,7 +98,9 @@ def cmd_fit(args) -> int:
     if args.previous:
         with open(args.previous, 'r', encoding='utf-8') as fh:
             previous = json.load(fh)
-    print("\n".join(report.report_lines(result, previous=previous)))
+    print("\n".join(report.report_lines(
+        result, previous=previous,
+        simulated=bool(meta.get('simulated')))))
     print()
     print(report.config_snippet(result.geometry))
     if args.save_result:

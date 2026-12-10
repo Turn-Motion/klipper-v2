@@ -93,8 +93,13 @@ class Stats:
 
 
 class Motion:
+    def __init__(self, roster='xyzab'):
+        # One live coordinate per kinematic axis, then the extruder.
+        self.live = tuple([300., 150., 20., 21., 22.]
+                          + [45.] * (len(roster) - 5) + [0.])
+
     def get_status(self, now):
-        return {'live_position': (300., 150., 20., 21., 22., 0.)}
+        return {'live_position': self.live}
 
 
 class Extruder:
@@ -103,8 +108,14 @@ class Extruder:
 
 
 class Toolhead:
+    def __init__(self, roster='xyzab'):
+        self.roster = roster
+
     def get_extruder(self):
         return Extruder()
+
+    def get_axis_names(self):
+        return self.roster
 
 
 class Gcode:
@@ -121,14 +132,15 @@ class Gcode:
 class Printer:
     command_error = Error
 
-    def __init__(self, logdir, drivers):
+    def __init__(self, logdir, drivers, roster='xyzab'):
         self.reactor = Reactor()
         self.handlers = {}
         self.stats = Stats()
         self.gcode = Gcode()
         self.objects = {'gcode': self.gcode, 'print_stats': self.stats,
-                        'virtual_sdcard': SD(), 'motion_report': Motion(),
-                        'toolhead': Toolhead()}
+                        'virtual_sdcard': SD(),
+                        'motion_report': Motion(roster),
+                        'toolhead': Toolhead(roster)}
         self.objects.update(drivers)
         self.logdir = logdir
 
@@ -159,8 +171,11 @@ class Config:
     def get(self, name, default=None):
         return self.opts.get(name, default)
 
-    def getfloat(self, name, default=None, **_limits):
-        return float(self.opts.get(name, default))
+    def getfloat(self, name, default=None, minval=None, **_limits):
+        value = float(self.opts.get(name, default))
+        if minval is not None and value < minval:
+            raise Error("%s: %s below minimum %s" % (name, value, minval))
+        return value
 
     def getboolean(self, name, default=None):
         return self.opts.get(name, default)
@@ -170,9 +185,13 @@ class Gcmd:
     def __init__(self, gcode, **params):
         self.gcode, self.params = gcode, params
 
-    def get_float(self, name, default=None, **_limits):
+    def get_float(self, name, default=None, minval=None, **_limits):
         v = self.params.get(name, default)
-        return None if v is None else float(v)
+        if v is None:
+            return None
+        if minval is not None and float(v) < minval:
+            raise Error("%s: %s below minimum %s" % (name, v, minval))
+        return float(v)
 
     def respond_info(self, msg):
         self.gcode.lines.append(msg)
@@ -185,8 +204,8 @@ class MotorLoadTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.dir)
 
-    def make(self, drivers, **opts):
-        printer = Printer(self.dir, drivers)
+    def make(self, drivers, roster='xyzab', **opts):
+        printer = Printer(self.dir, drivers, roster)
         ml = motor_load.MotorLoad(Config(printer, **opts))
         ml._ready()
         return printer, ml
@@ -195,6 +214,24 @@ class MotorLoadTest(unittest.TestCase):
         ml.stop()
         with open(ml.filename) as f:
             return list(csv.DictReader(f))
+
+    def test_position_columns_follow_the_axis_roster(self):
+        # The CSV exists to correlate motor load with where the machine
+        # was, so a flavour with a rotary axis has to get a column for it
+        # rather than have it dropped off the end of the position fields.
+        for roster in ('xyzab', 'xyzabr'):
+            with self.subTest(roster):
+                _printer, ml = self.make({
+                    'tmc5160 stepper_x': tmc5160_driver(310, 31, 120, 5)},
+                    roster=roster, steppers='stepper_x', auto=False)
+                self.assertEqual(ml.columns()[7:7 + len(roster)],
+                                 list(roster))
+                ml.start()
+                ml._sample(0.)
+                row = self.rows(ml)[0]
+                for axis, value in zip(roster, (300., 150., 20., 21., 22.,
+                                                45.)):
+                    self.assertEqual(float(row[axis]), value)
 
     def test_row_per_sample_with_line_and_fields(self):
         printer, ml = self.make({
@@ -217,6 +254,22 @@ class MotorLoadTest(unittest.TestCase):
         self.assertEqual((row['y_sg_result'], row['y_pwm_scale_auto'],
                           row['y_stealth']), ('12', '40', '1'))
         self.assertNotIn('z_sg_result', row)            # no driver: skipped
+
+    def test_the_sampling_interval_has_a_floor(self):
+        # A sample is a blocking register read per register per driver, on
+        # this machine over a bit-banged software SPI bus, inside a reactor
+        # timer.  Left to itself the old 0.02 s minimum would spend the
+        # print's own event loop on diagnostics.
+        driver = {'tmc5160 stepper_x': tmc5160_driver(310, 31, 120, 5)}
+        with self.assertRaises(Error):
+            self.make(driver, steppers='stepper_x', auto=False,
+                      interval=0.02)
+        printer, ml = self.make(driver, steppers='stepper_x', auto=False,
+                                interval=motor_load.MIN_INTERVAL)
+        self.assertEqual(ml.interval, motor_load.MIN_INTERVAL)
+        with self.assertRaises(Error):
+            ml.cmd_MOTOR_LOAD_START(Gcmd(printer.gcode, INTERVAL=0.05))
+        self.assertIsNone(ml.file)
 
     def test_tmc2209_reads_its_sg_register(self):
         f = tmc.FieldHelper(tmc2209.Fields)

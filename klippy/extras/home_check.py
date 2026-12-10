@@ -185,7 +185,8 @@ class HomeCheck:
                 return name
         dc = getattr(kin, 'dc_module', None)
         if dc is not None and dc.get_axes():
-            return 'XYZ'[dc.get_axes()[0]]
+            return axis_roster.get_axis_names(
+                self.printer)[dc.get_axes()[0]].upper()
         return _rail_stepper(rail).get_name()
 
     # ---------------------------------------------------- HOME_CHECK
@@ -349,10 +350,16 @@ class HomeCheck:
         if dual:
             gcode.run_script_from_command(
                 "SAVE_DUAL_CARRIAGE_STATE NAME=rehome_xy")
-        gcode.run_script_from_command("G28 " + " ".join(axes))
-        if dual:
-            gcode.run_script_from_command(
-                "RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0")
+        try:
+            gcode.run_script_from_command("G28 " + " ".join(axes))
+        finally:
+            # G28 X leaves carriage 0 active whether it succeeded or not,
+            # so the restore belongs here rather than after the homing: a
+            # failed re-home that returned early would hand a T1 print
+            # back to T0's carriage.
+            if dual:
+                gcode.run_script_from_command(
+                    "RESTORE_DUAL_CARRIAGE_STATE NAME=rehome_xy MOVE=0")
         # Back: X/Y first with the bed down, then the bed up (z_tilt order).
         back = [None] * n
         back[0], back[1] = start[0], start[1]

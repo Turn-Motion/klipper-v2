@@ -37,6 +37,11 @@ TRUTH = replace(SHARED_TRUTH, x_z=NOMINAL.x_z + 2.0, z_a=NOMINAL.z_a - 0.4,
                 z_b=NOMINAL.z_b + 0.3, z_z=NOMINAL.z_z - 0.2)
 PROBE_OFFSETS = (2.0, -1.5, 0.7)    # z: bed_z != test_z, as on a real probe
 PROBE_NOISE = 0.005
+# Travel of each lift rail: position_max - position_min.  The coordinated
+# bed homing drives all three from min to max in one interpolated move, so
+# each motor's speed is proportional to its own span and unequal spans tilt
+# the bed on the way up.
+RAIL_SPAN = 529.0
 MIN_CLEARANCE = 0.4         # mm the bed must keep from the nozzle
 CLEARANCE_SLACK = 0.5       # tilt changes make the gap mildly nonlinear
 # The first home-pose touch fires at commanded Z = +1.3, while the
@@ -142,14 +147,23 @@ class FakeRail:
         return [FakeStepper()]
 
 
+# The baseline flavour's roster; 'xyzabr' is cartesianxy3zr, which adds a
+# rotary axis after the lifts.
+BASELINE_ROSTER = 'xyzab'
+ROTARY_RAIL = (-360., 360., 0.)
+
+
 class FakeKinematics:
     """X, Y and the three lifts.  The lifts need generous negative travel
-    for tilted probing."""
+    for tilted probing.  A longer roster adds a rail per extra axis, as a
+    flavour with a rotary axis does."""
 
-    def __init__(self, lift_min=-150.0):
+    def __init__(self, lift_min=-150.0, roster=BASELINE_ROSTER):
         self.probing = False
         self.rails = [FakeRail(-40., 660.), FakeRail(-100., 300.)] + [
             FakeRail(lift_min, endstop, endstop) for endstop in ENDSTOPS]
+        self.rails += [FakeRail(*ROTARY_RAIL)
+                       for _ in roster[len(self.rails):]]
 
     def set_probing(self, flag):
         self.probing = flag
@@ -159,11 +173,16 @@ class FakeKinematics:
 
 
 class FakeToolhead:
-    def __init__(self, machine, lift_min=-150.0):
+    def __init__(self, machine, lift_min=-150.0, roster=BASELINE_ROSTER):
         self.machine = machine
-        # Just homed: the bed fully dropped at the endstops.
-        self.position = [300.0, 150.0] + list(ENDSTOPS) + [0.0]
-        self.kinematics = FakeKinematics(lift_min)
+        self.roster = roster
+        # Just homed: the bed fully dropped at the endstops.  Any axis the
+        # flavour adds beyond the lifts starts at its zero, then the
+        # extruder.
+        self.position = ([300.0, 150.0] + list(ENDSTOPS)
+                         + [0.0] * (len(roster) - 5) + [0.0])
+        self.kinematics = FakeKinematics(lift_min, roster)
+        self.homed_axes = roster
         self.clearance_violations = []
         self.moves = 0
         self.xy_moves = []      # (from, to, bed-to-nozzle gap) per X/Y move
@@ -176,13 +195,13 @@ class FakeToolhead:
         return self.kinematics
 
     def get_axis_names(self):
-        return 'xyzab'
+        return self.roster
 
     def get_axis_count(self):
-        return 5
+        return len(self.roster)
 
     def get_status(self, eventtime):
-        return {'homed_axes': 'xyzab'}
+        return {'homed_axes': self.homed_axes}
 
     def get_last_move_time(self):
         return 0.0
@@ -395,10 +414,19 @@ class FakeConfigfile:
                                 'b_joint_home_x': '623'},
             'z_tilt': {'z_positions': '...'},
             'cartesianxy3zsafety': {},
+            # Rails as the machine has them: homed to the switch at the
+            # top, with position_min giving the probe its headroom below.
+            # All three spans are equal, which is what the coordinated bed
+            # homing interpolates against.
+            'stepper_z': {'position_endstop': ENDSTOPS[0],
+                          'position_max': ENDSTOPS[0],
+                          'position_min': ENDSTOPS[0] - RAIL_SPAN},
             'stepper_a': {'position_endstop': ENDSTOPS[1],
-                          'position_max': ENDSTOPS[1]},
+                          'position_max': ENDSTOPS[1],
+                          'position_min': ENDSTOPS[1] - RAIL_SPAN},
             'stepper_b': {'position_endstop': ENDSTOPS[2],
-                          'position_max': ENDSTOPS[2]},
+                          'position_max': ENDSTOPS[2],
+                          'position_min': ENDSTOPS[2] - RAIL_SPAN},
         }
         self.staged = {}
 
@@ -419,8 +447,8 @@ class FakePrinter:
 
     command_error = CommandError
 
-    def __init__(self, lift_min=-150.0):
-        self.toolhead = FakeToolhead(Machine(), lift_min)
+    def __init__(self, lift_min=-150.0, roster=BASELINE_ROSTER):
+        self.toolhead = FakeToolhead(Machine(), lift_min, roster)
         self.toolhead.printer = self
         self.configfile = FakeConfigfile()
         self.objects = {'toolhead': self.toolhead,

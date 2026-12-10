@@ -7,8 +7,8 @@ import tempfile
 import unittest
 
 from support import MACHINE_TOML, OVERLAY_TOML, read
-from fakes import (ENDSTOPS, TRUTH, CommandError, FakeConfig, FakeGcmd,
-                   FakePrinter)
+from fakes import (ENDSTOPS, RAIL_SPAN, TRUTH, CommandError, FakeConfig,
+                   FakeGcmd, FakePrinter)
 
 import bed_joint_calibrate
 from bed_joint_calibrate import machine_toml
@@ -176,10 +176,43 @@ class FullRunTest(CommandTestCase):
         staged = float(self.staged[('stepper_a', 'position_endstop')])
         self.assertAlmostEqual(staged, ENDSTOPS[1] + TRUTH.o_a, delta=0.03)
 
-    def test_position_max_is_raised_only_where_needed(self):
-        # o_a > 0 moves A's endstop above its position_max; o_b < 0 not.
-        self.assertIn(('stepper_a', 'position_max'), self.staged)
-        self.assertNotIn(('stepper_b', 'position_max'), self.staged)
+    def test_the_whole_rail_shifts_with_its_switch(self):
+        # The fit corrects where a switch is known to be, not where the
+        # rail is, so both ends of the rail move with it by the same
+        # amount: the over-travel stop stays just past the switch and the
+        # travel below it is unchanged.
+        for section, endstop in (('stepper_a', ENDSTOPS[1]),
+                                 ('stepper_b', ENDSTOPS[2])):
+            with self.subTest(section):
+                shift = (float(self.staged[(section, 'position_endstop')])
+                         - endstop)
+                self.assertAlmostEqual(
+                    float(self.staged[(section, 'position_max')]),
+                    endstop + shift, places=4)
+                self.assertAlmostEqual(
+                    float(self.staged[(section, 'position_min')]),
+                    endstop - RAIL_SPAN + shift, places=4)
+
+    def test_a_lowered_switch_lowers_the_over_travel_stop(self):
+        # o_b < 0, so B's switch comes down.  Staging position_max only
+        # when the switch rises above it used to leave the stop where it
+        # was, and the rail then accepted moves past the switch.
+        staged = float(self.staged[('stepper_b', 'position_endstop')])
+        self.assertLess(staged, ENDSTOPS[2])
+        self.assertAlmostEqual(
+            float(self.staged[('stepper_b', 'position_max')]), staged,
+            places=4)
+
+    def test_the_lift_spans_stay_equal(self):
+        # position_max - position_min is what the coordinated bed homing
+        # interpolates against, so a correction that changed one rail's
+        # span would tilt the bed on every homing move afterwards.
+        for section in ('stepper_a', 'stepper_b'):
+            with self.subTest(section):
+                self.assertAlmostEqual(
+                    float(self.staged[(section, 'position_max')])
+                    - float(self.staged[(section, 'position_min')]),
+                    RAIL_SPAN, places=4)
 
     def test_kinematics_values_are_staged(self):
         self.assertAlmostEqual(
@@ -264,7 +297,8 @@ class SimulatedProbeTest(CommandTestCase):
             'b_y': TRUTH.y_b, 'z_x': TRUTH.x_z, 'z_y': TRUTH.y_z,
             'a_pivot_z': TRUTH.z_a, 'b_pivot_z': TRUTH.z_b,
             'z_pivot_z': TRUTH.z_z, 'a_switch': ENDSTOPS[1] + TRUTH.o_a,
-            'b_switch': ENDSTOPS[2] + TRUTH.o_b, 'seed': 1}))
+            'b_switch': ENDSTOPS[2] + TRUTH.o_b, 'seed': 1,
+            'no_physical_bed': True}))
         # The fake toolhead judges clearance against the same contact
         # height the simulator uses.
         simulator.prepare(cls.printer.toolhead)
@@ -285,6 +319,45 @@ class SimulatedProbeTest(CommandTestCase):
     def test_motion_stays_safe(self):
         self.assertEqual(self.printer.toolhead.clearance_violations, [])
         self.assertFalse(self.printer.toolhead.kinematics.probing)
+
+    def test_the_run_and_the_report_both_say_it_is_simulated(self):
+        # A simulated pass reads exactly like a real one - residuals,
+        # ACCEPTED, a config snippet - so it has to say which it is where
+        # someone watching the console will see it.
+        # Two separate statements, so neither can stand in for the
+        # other: the run says it as it starts, the fit says it in the
+        # report that gets read afterwards.
+        self.assertIn("[bed_joint_sim_probe] is configured",
+                      self.gcmd.text)
+        self.assertIn("fitted to computed contacts", self.gcmd.text)
+
+    def test_a_simulated_fit_is_not_staged_without_force(self):
+        # The dangerous half: staging puts these invented endstops into
+        # printer.cfg the moment anyone runs SAVE_CONFIG.
+        apply = self.printer.commands['BED_JOINT_APPLY']
+        with self.assertRaisesRegex(CommandError, "bed_joint_sim_probe"):
+            apply(FakeGcmd())
+        self.assertEqual(dict(self.printer.configfile.staged), {})
+        # FORCE is the same override that writes a fit which was not
+        # accepted: it says "I know what this is".
+        apply(FakeGcmd({'FORCE': 1}))
+        self.assertIn(('stepper_a', 'position_endstop'),
+                      dict(self.printer.configfile.staged))
+
+
+class SimulatedProbeGuardTest(unittest.TestCase):
+    """[bed_joint_sim_probe] has to be asked for.  Klipper cannot tell
+    whether a bed is present, so a section left behind after a sim run
+    would quietly fit the next calibration to invented contacts."""
+
+    def test_the_section_refuses_to_load_without_the_confirmation(self):
+        with self.assertRaisesRegex(CommandError, "no_physical_bed"):
+            SimulatedProbe(FakeConfig(FakePrinter(), {}))
+
+    def test_the_confirmation_is_what_loads_it(self):
+        probe = SimulatedProbe(FakeConfig(FakePrinter(),
+                                          {'no_physical_bed': True}))
+        self.assertEqual(probe.results, [])
 
 
 class RepeatedPassTest(CommandTestCase):
@@ -639,6 +712,85 @@ class ReachabilityTest(CommandTestCase):
         with self.assertRaisesRegex(CommandError, "reachable probe points"):
             run_command(self.config, printer=printer)
         self.assertEqual(printer.toolhead.clearance_violations, [])
+
+
+class RotaryFlavourTest(CommandTestCase):
+    """cartesianxy3zr: the same gantry and lifts, plus a rotary axis after
+    them in the roster.
+
+    Two things to hold.  The indices command.py uses for X/Y/Z/A/B must
+    still be the right ones with a sixth axis present, and because the bed
+    model is a function of the three lifts alone, the orientation of the
+    plate has to be known: homed, at its reference zero, and recorded.
+    """
+
+    ROTARY = 'xyzabr'
+    POSES = 3
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.printer, cls.gcmd = run_command(
+            cls.config, {'MAX_POSES': cls.POSES},
+            FakePrinter(roster=cls.ROTARY))
+        with open(cls.output('.json')) as fh:
+            cls.log = json.load(fh)
+
+    @property
+    def rotary(self):
+        return self.printer.toolhead.roster.index('r')
+
+    def test_probing_runs_with_a_sixth_axis_in_the_roster(self):
+        self.assertEqual(self.printer.toolhead.clearance_violations, [])
+        self.assertGreater(len(self.log['touches']), 0)
+
+    def test_the_lifts_moved_and_the_rotary_axis_did_not(self):
+        # A five-element move list must leave the sixth axis alone rather
+        # than shortening the toolhead position.
+        position = self.printer.toolhead.position
+        self.assertEqual(len(position), len(self.ROTARY) + 1)
+        self.assertEqual(position[self.rotary], 0.0)
+        self.assertNotEqual(position[2:5], list(ENDSTOPS))
+
+    def test_the_orientation_is_recorded_with_the_touches(self):
+        self.assertEqual(self.log['meta']['other_axes'], {'R': 0.0})
+
+    def test_an_unreferenced_rotary_axis_is_refused_by_name(self):
+        # R has no endstop on this machine: G28 never homes it and
+        # SET_KINEMATIC_POSITION declares its zero.  Either way the
+        # orientation has to be known before the plate is probed.
+        printer = FakePrinter(roster=self.ROTARY)
+        printer.toolhead.homed_axes = 'xyzab'
+        with self.assertRaisesRegex(CommandError, "Must reference R"):
+            run_command(self.config, {'MAX_POSES': self.POSES}, printer)
+        self.assertEqual(printer.toolhead.moves, 0)
+
+    def test_a_rotated_bed_is_refused_before_any_motion(self):
+        printer = FakePrinter(roster=self.ROTARY)
+        printer.toolhead.position[printer.toolhead.roster.index('r')] = 45.0
+        with self.assertRaisesRegex(CommandError,
+                                    "not at its reference orientation"):
+            run_command(self.config, {'MAX_POSES': self.POSES}, printer)
+        self.assertEqual(printer.toolhead.moves, 0)
+
+    def test_a_rotated_bed_can_be_forced(self):
+        printer = FakePrinter(roster=self.ROTARY)
+        printer.toolhead.position[printer.toolhead.roster.index('r')] = 45.0
+        _printer, gcmd = run_command(
+            self.config, {'MAX_POSES': self.POSES, 'FORCE': 1}, printer)
+        self.assertIn("not at its reference orientation", gcmd.text)
+        self.assertGreater(printer.toolhead.moves, 0)
+
+
+class BaselineHomingTest(CommandTestCase):
+    """The homing check covers every kinematic axis, not a fixed list."""
+
+    def test_an_unhomed_lift_is_refused_by_name(self):
+        printer = FakePrinter()
+        printer.toolhead.homed_axes = 'xyz'
+        with self.assertRaisesRegex(CommandError, "Must reference AB"):
+            run_command(self.config, {'MAX_POSES': 2}, printer)
+        self.assertEqual(printer.toolhead.moves, 0)
 
 
 if __name__ == '__main__':

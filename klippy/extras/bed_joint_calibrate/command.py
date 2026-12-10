@@ -18,6 +18,8 @@ import time
 import traceback
 from dataclasses import dataclass
 
+import axis_roster
+
 from . import export as move_export
 from . import machine_toml, plancheck, report, touches as touch_log
 from . import verify
@@ -42,6 +44,14 @@ Z_TIE = 2.0
 # probing move whose target lies even a micron past the rail.
 RAIL_MARGIN = 0.01
 FIT_PROGRESS_INTERVAL = 10.     # seconds between "Fitting..." messages
+# Said at the start of every simulated run, and again when a simulated fit
+# is asked to reach the config.  A run with [bed_joint_sim_probe] produces a
+# complete, confident report - residuals, CONVERGED and all - from contacts
+# that were computed rather than sensed.
+SIMULATED_WARNING = (
+    "!!! SIMULATED PROBE: [bed_joint_sim_probe] is configured, so the"
+    " contacts are computed, not sensed. Nothing in this run measures"
+    " this machine.")
 # A probe that still reads triggered after the settle pause is polled
 # (QUERY_PROBE style) this often, up to this long, before giving up.
 SETTLE_POLL_MS = 100
@@ -60,9 +70,15 @@ MEASUREMENT_FAILURES = (
 # More skipped spots than this (fraction of all planned) stops the run:
 # the probe itself is then the problem.
 MAX_SKIPPED_FRACTION = 0.25
-# Toolhead axis order.
+# Toolhead axis order.  X, Y and the three lifts are the first five axes
+# of every flavour that has lifts; anything a flavour adds (the rotary R of
+# cartesianxy3zr) comes after them and is handled through the roster below.
 AXIS_X, AXIS_Y, AXIS_Z, AXIS_A, AXIS_B = range(5)
 LIFT_AXES = (('Z', AXIS_Z), ('A', AXIS_A), ('B', AXIS_B))
+# A kinematic axis that is neither the gantry nor a bed lift is not part of
+# the bed model, so it has to sit at its reference zero - within this much,
+# in its own unit - for a run to describe the geometry it claims to.
+REFERENCE_TOLERANCE = 0.01
 
 
 def trigger_z(result):
@@ -247,8 +263,10 @@ class ProbeSession:
         # Simulation only: [bed_joint_sim_probe] stands in for the physical
         # contact, so the whole command can run without a bed.
         simulator = printer.lookup_object('bed_joint_sim_probe', None)
-        self.simulated = simulator is not None
         self.prober = prober or simulator or probe
+        # True only when the contacts really come from the simulator: the
+        # EXPORT path brings its own prober and measures nothing at all.
+        self.simulated = self.prober is simulator
         self.gcode = printer.lookup_object('gcode')
         self.trigger_height = None      # world height of a trigger
         self._trigger_refined = False
@@ -257,6 +275,10 @@ class ProbeSession:
 
     def run(self, poses):
         """poses: [(PlanPose, BedPose)].  Returns the touches."""
+        # Every run, on the console: the probe log's "simulated" flag is
+        # the only other trace, and nobody reads a log that looks fine.
+        if self.simulated:
+            self.gcmd.respond_info(SIMULATED_WARNING)
         # Expected trigger command for a spot = pose command + predicted
         # height - trigger height (heights move 1:1 with a common command
         # change).  The config value only has to be within a few mm; the
@@ -510,7 +532,8 @@ def _fit_job(geometry, touches, meta, job):
     endstops = meta.get('position_endstop')
     return {
         'lines': report.report_lines(result, tolerances, job['previous'],
-                                     endstops=endstops),
+                                     endstops=endstops,
+                                     simulated=bool(meta.get('simulated'))),
         'accepted': report.is_accepted(result, tolerances),
         'result': report.result_to_dict(result, meta),
         'snippet': report.config_snippet(result.geometry),
@@ -663,12 +686,12 @@ class BedJointCalibrate:
         if max_poses:
             poses = poses[:max_poses]
         if gcmd.get_int('EXPORT', 0):
-            self._check_homed(toolhead)
+            self._check_homed(toolhead, gcmd)
             self._export(gcmd, toolhead, model, poses)
             return
         if gcmd.get_int('PLAN_ONLY', 0):
             return
-        self._check_homed(toolhead)
+        self._check_homed(toolhead, gcmd)
         session = ProbeSession(self.printer, gcmd, lifts, model,
                                self.probe_points, self.settings)
         touches = session.run(poses)
@@ -681,6 +704,9 @@ class BedJointCalibrate:
         meta['probe_offsets'] = list(session.offsets)
         meta['simulated'] = session.simulated
         meta['skipped'] = session.skipped
+        other = dict(self._other_axes(toolhead))
+        if other:
+            meta['other_axes'] = other
         stamp = time.strftime('%Y%m%d-%H%M%S')
         log_path = self._write_json(
             gcmd, '%s%s.json' % (LOG_PREFIX, stamp),
@@ -730,13 +756,13 @@ class BedJointCalibrate:
             "%d spots" % (source, len(plan), tilt, repeats,
                           len(self.verify_points)))
         if gcmd.get_int('EXPORT', 0):
-            self._check_homed(toolhead)
+            self._check_homed(toolhead, gcmd)
             self._export(gcmd, toolhead, model, poses,
                          spots=self.verify_points, prefix=VERIFY_PREFIX)
             return
         if gcmd.get_int('PLAN_ONLY', 0):
             return
-        self._check_homed(toolhead)
+        self._check_homed(toolhead, gcmd)
         session = ProbeSession(self.printer, gcmd, lifts, model,
                                self.verify_points, self.settings)
         touches = session.run(poses)
@@ -754,6 +780,9 @@ class BedJointCalibrate:
                 'probe_offsets': list(session.offsets),
                 'simulated': session.simulated,
                 'skipped': session.skipped}
+        other = dict(self._other_axes(toolhead))
+        if other:
+            meta['other_axes'] = other
         log_path = self._write_json(
             gcmd, '%s%s.json' % (VERIFY_PREFIX, time.strftime(
                 '%Y%m%d-%H%M%S')),
@@ -899,12 +928,48 @@ class BedJointCalibrate:
             raise gcmd.error("bed_joint_calibrate: " + message)
         gcmd.respond_info("WARNING: " + message + " (FORCE=1)")
 
-    def _check_homed(self, toolhead):
+    def _other_axes(self, toolhead):
+        """(letter, position) of each kinematic axis that is neither the X/Y
+        gantry nor a bed lift - the rotary R on cartesianxy3zr.
+
+        The bed model is a function of the three lifts alone, so such an
+        axis changes which physical points of the plate the planned spots
+        land on without changing anything the fit can see."""
+        names = axis_roster.get_axis_names(self.printer)
+        bed = set(axis_roster.get_bed_axes(self.printer))
+        position = toolhead.get_position()
+        return [(names[i].upper(), position[i])
+                for i in range(len(names))
+                if i not in bed and names[i] not in 'xy']
+
+    def _check_homed(self, toolhead, gcmd):
         curtime = self.printer.get_reactor().monotonic()
         homed = toolhead.get_status(curtime)['homed_axes']
-        if not all(axis in homed for axis in 'xyz'):
+        # Every kinematic axis, not a fixed list: the run moves the gantry
+        # and all three lifts, and on a flavour with a rotary axis the
+        # plate's orientation has to be known as well.
+        missing = [a for a in axis_roster.get_axis_names(self.printer)
+                   if a not in homed]
+        if missing:
+            # An axis without an endstop (a rotary chuck) is referenced by
+            # SET_KINEMATIC_POSITION rather than homed, so name both ways.
             raise self.printer.command_error(
-                "Must home before BED_JOINT_CALIBRATE / BED_JOINT_VERIFY")
+                "Must reference %s before BED_JOINT_CALIBRATE /"
+                " BED_JOINT_VERIFY - G28, or SET_KINEMATIC_POSITION for an"
+                " axis with no endstop" % ''.join(missing).upper())
+        away = ["%s%+.3f" % (name, value)
+                for name, value in self._other_axes(toolhead)
+                if abs(value) > REFERENCE_TOLERANCE]
+        if not away:
+            return
+        message = ("the bed is not at its reference orientation (%s) - the"
+                   " joint model is a function of the lifts alone, so a run"
+                   " at another angle probes different points of the plate"
+                   " and cannot be compared with one at zero"
+                   % ", ".join(away))
+        if not gcmd.get_int('FORCE', 0):
+            raise gcmd.error("bed_joint_calibrate: " + message)
+        gcmd.respond_info("WARNING: " + message + " (FORCE=1)")
 
     # ---- Fit, report, apply ----
 
@@ -994,6 +1059,7 @@ class BedJointCalibrate:
         self.last_fit = {'accepted': out['accepted'],
                          'geometry': out['geometry'],
                          'endstops': meta.get('position_endstop', {}),
+                         'simulated': bool(meta.get('simulated')),
                          'overlay': out['overlay']}
         if out['accepted']:
             # Later passes start from the fit; the config is only
@@ -1018,9 +1084,11 @@ class BedJointCalibrate:
         if not saved or 'accepted' not in saved:
             return None
         overlay = self._read_text(saved.get('overlay_file'))
+        meta = saved.get('meta', {})
         return {'accepted': saved['accepted'],
                 'geometry': saved['geometry'],
-                'endstops': saved.get('meta', {}).get('position_endstop', {}),
+                'endstops': meta.get('position_endstop', {}),
+                'simulated': bool(meta.get('simulated')),
                 'overlay': overlay}
 
     def _apply_last(self, gcmd, stage, write_overlay, force):
@@ -1031,6 +1099,20 @@ class BedJointCalibrate:
         if not last['accepted'] and not force:
             raise gcmd.error("The last fit was not accepted - nothing "
                              "written or staged (FORCE=1 overrides)")
+        if last.get('simulated'):
+            # Both paths below put numbers where the machine reads them:
+            # the staged endstops go to printer.cfg on SAVE_CONFIG, and the
+            # overlay is the calibration the slicer solves against.
+            if not force:
+                raise gcmd.error(
+                    "The last fit came from [bed_joint_sim_probe]: its"
+                    " geometry and endstops are invented, so nothing was"
+                    " written or staged. Remove the section and calibrate"
+                    " against the bed, or FORCE=1 to write it anyway.")
+            gcmd.respond_info(
+                "WARNING: writing a fit that came from"
+                " [bed_joint_sim_probe] - this geometry and these endstops"
+                " are invented, not measured (FORCE=1).")
         if write_overlay:
             if last['overlay'] is None:
                 raise gcmd.error("The last fit's overlay file is missing")
@@ -1070,12 +1152,31 @@ class BedJointCalibrate:
             measured_against = fitted['endstops'].get(
                 section[-1].upper(), stepper['position_endstop'])
             endstop = float(measured_against) + geometry[offset]
+            shift = endstop - float(stepper['position_endstop'])
             configfile.set(section, 'position_endstop', "%.4f" % endstop)
             staged.append("[%s] position_endstop" % section)
-            position_max = stepper.get('position_max')
-            if position_max is not None and endstop > float(position_max):
-                configfile.set(section, 'position_max', "%.4f" % endstop)
-                staged.append("[%s] position_max" % section)
+            # The rail itself did not move: what the fit corrected is where
+            # its switch is known to be, so every coordinate the rail is
+            # labelled with shifts by the same amount.  Both ends have to
+            # come along.
+            #
+            # position_max, because it is the over-travel stop just past
+            # the switch - raising it only when the switch rises above it
+            # would leave a lowered switch with the stop still above it,
+            # and the rail would then accept moves past the switch.
+            #
+            # position_min, because position_max - position_min is the
+            # span home_vertical_axes_together interpolates the coordinated
+            # bed homing against: moving one end alone changes this rail's
+            # span, and a span that no longer matches the other two tilts
+            # the bed on the way up.
+            for option in ('position_max', 'position_min'):
+                limit = stepper.get(option)
+                if limit is None:
+                    continue
+                configfile.set(section, option, "%.4f" % (float(limit)
+                                                          + shift))
+                staged.append("[%s] %s" % (section, option))
         # Without machine.toml this section carries the geometry; the
         # offsets now live in the endstops.
         if not self.machine_toml:
