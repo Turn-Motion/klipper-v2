@@ -439,7 +439,10 @@ and adding one must not invalidate every `[tool ...]` section. Missing
 trailing entries are therefore zero. The strictness that matters is kept
 by the rule below: an offset truncated in the middle of the bed axes is
 still refused, which is the mistake an exact-arity check was really
-guarding against.
+guarding against. Every tool whose offset was padded is named once at
+startup, with the axes that were filled in, so a value left off by
+accident is visible on the console and in `klippy.log` rather than
+silently taken as zero.
 
 **The bed offsets of a tool must be equal.** The differences between the
 bed motors *are* the bed's tilt, not a nozzle height, so unequal entries

@@ -133,6 +133,7 @@ class ToolChanger:
         self.dc_module = None
         self._prev_G28 = None
         self._enable_lines = set()
+        self._padded = []
         self.printer.register_event_handler("klippy:connect",
                                             self._handle_connect)
         self.printer.register_event_handler("klippy:ready",
@@ -199,6 +200,17 @@ class ToolChanger:
                     " %d kinematic axes (%s)."
                     % (tool.full_name, len(tool.offset), self.axis_count,
                        axis_names.upper()))
+            if tool.offset is not None \
+                    and len(tool.offset) < self.axis_count:
+                # Legal - the trailing axes are zero - but a value left
+                # off by accident looks exactly the same, so say which
+                # axes were filled in rather than let it pass silently.
+                self._padded.append(
+                    "%s: %d of %d given, %s taken as zero"
+                    % (tool.name, len(tool.offset), self.axis_count,
+                       ' '.join([axis_names[a].upper() for a
+                                 in range(len(tool.offset),
+                                          self.axis_count)])))
             offset = tool.get_offset(self.axis_count)
             # Every bed motor has to be offset by the same amount.  The
             # bed's tilt lives entirely in the differences between its
@@ -270,6 +282,9 @@ class ToolChanger:
                 "tool_changer: cannot tell which tool is loaded from the"
                 " startup state, assuming the reference tool %s.  Run"
                 " TOOL_CHANGE to be sure." % (self.applied_tool.name,))
+        for line in self._padded:
+            self.gcode.respond_info("tool_changer: offset padded - " + line)
+            logging.info("tool_changer: offset padded - %s", line)
         # Re-assert the active tool's carriage after every G28.  Homing
         # leaves the homing carriage active, so without this a bare G28
         # hands the rest of the print to the wrong nozzle.  Wrapping at

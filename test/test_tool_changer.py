@@ -749,9 +749,17 @@ ok(err is not None and 'tilt' in err,
    "but one truncated mid-bed is still caught by the equal-bed rule")
 
 m_short = build_printer(overrides={'tool T1': {'offset': [0., -6.]}})
+padded = [r for r in m_short.responses if 'padded' in r]
+print("    padding report        %s" % (padded,))
+ok(padded and 'Z A B' in padded[0],
+   "and it says which axes it filled in, so a forgotten value shows")
 m_short.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
 ok(offsets(m_short) == [0., -6., 0., 0., 0.],
    "and the padded axes really are zero (%s)" % (offsets(m_short),))
+
+m_full = build_printer()
+ok(not [r for r in m_full.responses if 'padded' in r],
+   "a full-length offset reports no padding")
 
 err = build_failing(overrides={'tool T1': {'carriage': 'nonexistent'}})
 ok(err is not None and 'does not exist' in err,
