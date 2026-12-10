@@ -15,16 +15,22 @@ MIRROR = 'MIRROR'
 
 class DualCarriages:
     VALID_MODES = [INACTIVE, PRIMARY, COPY, MIRROR]
-    def __init__(self, printer, primary_rails, dual_rails, axes, safe_dist):
+    def __init__(self, printer, primary_rails, dual_rails, axes, safe_dist,
+                 cannot_collide=None, require_safe_dist=False):
         self.printer = printer
         self._init_steppers(primary_rails + dual_rails)
         safe_dist = list(safe_dist)
+        derived = [False] * len(safe_dist)
         for i, dc in enumerate(dual_rails):
             if dc is None or safe_dist[i] is not None:
                 continue
             pc = primary_rails[i]
             safe_dist[i] = min(abs(pc.position_min - dc.position_min),
                                abs(pc.position_max - dc.position_max))
+            derived[i] = True
+        if require_safe_dist:
+            self._check_safe_dist(primary_rails, dual_rails, safe_dist,
+                                  derived, cannot_collide or [])
         # One carriage per axis starts active.  Keyed by axis rather
         # than indexed into a fixed-length list: this fork's roster can
         # put a planar axis at any index.
@@ -62,6 +68,47 @@ class DualCarriages:
                    'RESTORE_DUAL_CARRIAGE_STATE',
                    self.cmd_RESTORE_DUAL_CARRIAGE_STATE,
                    desc=self.cmd_RESTORE_DUAL_CARRIAGE_STATE_help)
+    def _check_safe_dist(self, primary_rails, dual_rails, safe_dist,
+                         derived, cannot_collide):
+        # A clearance of zero between two carriages that CAN reach each
+        # other removes every limit that stops one driving into the
+        # other, and does it silently: get_kin_range skips its whole
+        # clearance branch for a falsy safe_dist.  That is the right
+        # meaning for a carriage in a group of its own - it rides on a
+        # different gantry and shares only the axis - but for a PAIR it
+        # is the dangerous reading of a harmless-looking value, so it
+        # has to be said out loud instead of defaulted into.
+        #
+        # The derived value is the trap.  Upstream computes a missing
+        # safe_distance from how far the two rails' ends differ, which
+        # is sound for an IDEX pair whose carriages are offset along
+        # the rail, and is exactly 0 for two gantries with the SAME
+        # travel - so omitting the option is what produces no
+        # protection at all.
+        config_error = self.printer.config_error
+        for i, dc in enumerate(dual_rails):
+            if dc is None or safe_dist[i]:
+                continue
+            if i < len(cannot_collide) and cannot_collide[i]:
+                continue
+            pc = primary_rails[i]
+            if derived[i]:
+                why = ("safe_distance was not set, and the clearance"
+                       " derived from the two rails' travel (%.3f to"
+                       " %.3f against %.3f to %.3f) is 0"
+                       % (pc.position_min, pc.position_max,
+                          dc.position_min, dc.position_max))
+            else:
+                why = "safe_distance is 0"
+            raise config_error(
+                "[%s]: %s, but it is paired with '%s' - they share an"
+                " axis rail and can reach each other.  A clearance of 0"
+                " means 'these cannot touch', so it removes every limit"
+                " that stops one driving into the other.  Give the"
+                " mechanical clearance in mm, or set cannot_collide:"
+                " True if they genuinely cannot meet."
+                % (dc.get_name(), why, pc.get_name()))
+
     def _init_steppers(self, rails):
         ffi_main, ffi_lib = chelper.get_ffi()
         self.dc_stepper_kinematics = []

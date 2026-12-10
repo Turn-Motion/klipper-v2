@@ -447,6 +447,20 @@ carriage: x2, y2              # a whole second gantry
 park: -33.0, 279.0
 ```
 
+A clearance of 0 is refused for a *paired* carriage - one sharing an
+axis rail with the carriage it was declared against - because
+`get_kin_range` skips its whole clearance branch for a falsy value, so
+0 silently removes every limit that stops one driving into the other.
+Omitting `safe_distance` is refused on the same grounds when it derives
+to 0: upstream computes a missing value from how far the two rails'
+ends differ, which is sound for an IDEX pair offset along the rail and
+is exactly 0 for two gantries with the same travel. A pair that
+genuinely cannot meet says so with `cannot_collide: True`. A carriage
+in a group of its own - gantry 2's X against gantry 1's - already says
+it by being in one, and keeps 0 as its correct meaning. This strictness
+is the fork's: stock kinematics call `DualCarriages` without it and
+behave exactly as upstream does.
+
 Two tools **may** share a carriage - two nozzles on one gantry share
 that gantry's Y - and then they have to agree on where it parks, or
 selecting a third tool would move the same carriage to two places.

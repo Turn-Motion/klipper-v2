@@ -168,6 +168,7 @@ class AxisKinematics:
             sections.append(config.getsection('dual_carriage'))
         sections += config.get_prefix_sections('dual_carriage ')
         primary_rails, dual_rails, axes, safe_dist = [], [], [], []
+        cannot_collide = []
         paired_axes = set()
         for dc_config in sections:
             dc_axis = dc_config.getchoice('axis', ['x', 'y'])
@@ -182,6 +183,12 @@ class AxisKinematics:
             axes.append(dc_index)
             safe_dist.append(
                 dc_config.getfloat('safe_distance', None, minval=0.))
+            # Says that this carriage cannot reach the one it is paired
+            # with even though they share an axis.  Only meaningful for
+            # a pair; a carriage in a group of its own already says it
+            # by being in one.
+            cannot_collide.append(
+                dc_config.getboolean('cannot_collide', False))
             if dc_index in paired_axes:
                 # A further carriage on an axis that already has one.
                 # It is its own group, with no partner: it rides on a
@@ -200,7 +207,12 @@ class AxisKinematics:
         self.dual_carriage_axes = sorted(paired_axes)
         self.dc_module = idex_modes.DualCarriages(
             self.printer, primary_rails, dual_rails, axes=axes,
-            safe_dist=safe_dist)
+            safe_dist=safe_dist, cannot_collide=cannot_collide,
+            # Fork-only strictness: a paired carriage with no clearance
+            # is refused rather than silently unprotected.  Stock
+            # kinematics call DualCarriages without this and keep
+            # upstream's behaviour exactly.
+            require_safe_dist=True)
     def _build_distance_groups(self, config):
         groups = []
         planar = tuple([axis.index for axis in self.axes
