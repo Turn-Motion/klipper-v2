@@ -419,7 +419,14 @@ def build_printer(start=None, names=('T0', 'T1', 'T2'), changer=None,
     responses = []
     gcode.register_output_handler(responses.append)
 
-    toolhead = SimToolhead(printer, start or [0., 150., 10., 10., 10., 0.])
+    if start is None:
+        # One entry per kinematic axis plus the extruder, so the fixture
+        # follows the roster instead of pinning it to five axes.
+        start = [0.] * (len(AXIS_NAMES) + 1)
+        start[1] = 150.
+        for a in BED_AXES:
+            start[a] = 10.
+    toolhead = SimToolhead(printer, start)
     printer.add_object('toolhead', toolhead)
     toolhead.kin.homed = homed
 
@@ -737,25 +744,39 @@ err = build_failing(
 ok(err is not None and 'only' in err,
    "an offset with more entries than the machine has axes is refused")
 
-# A SHORT offset is legal - the missing axes are zero - because adding an
-# axis to the roster must not invalidate every tool section.  The bed
-# rule still catches a truncation that drops a bed axis, which is the
-# mistake a strict arity check was really guarding against.
+# An offset may stop short only AFTER the last bed axis.  Appending an
+# axis to the roster - a rotary table - must not invalidate every tool
+# section, but a bed axis left off would read as zero, and zeros pass
+# the equal-bed rule, so the tool would print at the wrong height on
+# every layer.  That one is refused, not padded.
 err = build_failing(overrides={'tool T1': {'offset': [0., -6.]}})
-ok(err is None,
-   "an offset shorter than the roster loads, padding the rest with zero")
+print("    short-offset refusal  %s" % (err,))
+ok(err is not None and 'Z A B' in err and 'wrong height' in err,
+   "an offset that stops before the bed axes is refused, naming them")
 err = build_failing(overrides={'tool T1': {'offset': [0., -6., 0.4]}})
-ok(err is not None and 'tilt' in err,
-   "but one truncated mid-bed is still caught by the equal-bed rule")
+ok(err is not None and 'A B' in err,
+   "so is one that stops part way through the bed axes")
+err = build_failing(overrides={'tool T1': {'offset': [0., -6., 0.4, 0.4]}})
+ok(err is not None and 'B has no value' in err,
+   "and one missing just the last bed axis, in the singular")
 
-m_short = build_printer(overrides={'tool T1': {'offset': [0., -6.]}})
-padded = [r for r in m_short.responses if 'padded' in r]
-print("    padding report        %s" % (padded,))
-ok(padded and 'Z A B' in padded[0],
-   "and it says which axes it filled in, so a forgotten value shows")
-m_short.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
-ok(offsets(m_short) == [0., -6., 0., 0., 0.],
-   "and the padded axes really are zero (%s)" % (offsets(m_short),))
+# With an axis appended past the bed - as printer.sim.rotary.cfg does -
+# a five-entry offset still loads, and says which axes it filled in.
+try:
+    globals()['AXIS_NAMES'] = 'xyzabr'
+    m_pad = build_printer()
+    padded = [r for r in m_pad.responses if 'padded' in r]
+    print("    padding report        %s" % (padded,))
+    ok([r for r in padded if 'T1' in r and 'R taken as zero' in r],
+       "an offset short only in an appended axis loads, and is reported")
+    m_pad.gcode.run_script_from_command("TOOL_CHANGE TOOL=T1")
+    ok(offsets(m_pad) == [0., -6., 0.4, 0.4, 0.4, 0.],
+       "and the appended axis really is zero (%s)" % (offsets(m_pad),))
+    err = build_failing(overrides={'tool T1': {'offset': [0., -6.]}})
+    ok(err is not None and 'Z A B' in err,
+       "while a missing bed axis is still refused on that roster")
+finally:
+    globals()['AXIS_NAMES'] = 'xyzab'
 
 m_full = build_printer()
 ok(not [r for r in m_full.responses if 'padded' in r],

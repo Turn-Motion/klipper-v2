@@ -432,17 +432,21 @@ discard all of them. It also means one row per tool instead of a table
 of pairwise adjustments, which grows as *N*(*N*-1) and drifts the moment
 one entry is wrong.
 
-**A short offset is padded, a long one is refused.** A tool's nozzle
-sits at an offset in the axes that carry it, so an axis added to the
-roster later - a rotary table, say - is not somewhere the nozzle "is",
-and adding one must not invalidate every `[tool ...]` section. Missing
-trailing entries are therefore zero. The strictness that matters is kept
-by the rule below: an offset truncated in the middle of the bed axes is
-still refused, which is the mistake an exact-arity check was really
-guarding against. Every tool whose offset was padded is named once at
-startup, with the axes that were filled in, so a value left off by
-accident is visible on the console and in `klippy.log` rather than
-silently taken as zero.
+**An offset may stop short only after the last bed axis.** A tool's
+nozzle sits at an offset in the axes that carry it, so an axis appended
+to the roster later - a rotary table, say - is not somewhere the nozzle
+"is", and adding one must not invalidate every `[tool ...]` section.
+Entries past the last bed axis are therefore optional and read as zero,
+and every tool whose offset was padded is named once at startup, with
+the axes that were filled in, on the console and in `klippy.log`.
+
+A *bed* axis left off is refused outright, naming the missing axes. It
+has to be: zero satisfies the equal-bed rule below, so `offset: 0, -6`
+on a five-axis machine would load, pass every check, and then print
+0.4 mm off on every layer of that tool. On a fibre tool that is the
+difference between pressed in and floating. The only safe reading of a
+missing bed value is that the operator forgot it, so startup says so and
+stops.
 
 **The bed offsets of a tool must be equal.** The differences between the
 bed motors *are* the bed's tilt, not a nozzle height, so unequal entries

@@ -254,11 +254,17 @@ compiled solver (and only when `REQUIRE_C_SOLVER=1`).
 
 | File | Change | Why |
 |------|--------|-----|
-| `klippy/extras/tool_changer.py` | **fork-only**: `[tool_changer]` plus a `[tool <name>]` section per tool.  Offsets are stored **absolute** against a reference tool and applied as `incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form.  Carriages are addressed **by name**.  The active tool is state the module holds, reported - never silently corrected - when it disagrees with the selected extruder.  `G28` is wrapped at `klippy:ready` and the active tool's carriage re-asserted afterwards.  Config-time validation: the carriage and extruder exist, no two tools share either, the offset has at most one entry per kinematic axis (missing trailing ones are zero, so adding an axis to the roster does not invalidate every tool), the bed-axis entries are equal, and the park position is on the carriage's rail | a macro table of relative pairwise offsets needs *N*(*N*-1) entries and drifts when one is wrong; an absolute `SET_GCODE_OFFSET Z=` discards babysteps and `z_tilt` corrections; `SET_DUAL_CARRIAGE CARRIAGE=0\|1` stops resolving once a third carriage exists; homing leaves the carriage it homed last active, so a bare `G28` mid-print would hand the rest of the file to the wrong nozzle |
+| `klippy/extras/tool_changer.py` | **fork-only**: `[tool_changer]` plus a `[tool <name>]` section per tool.  Offsets are stored **absolute** against a reference tool and applied as `incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form.  Carriages are addressed **by name**.  The active tool is state the module holds, reported - never silently corrected - when it disagrees with the selected extruder.  `G28` is wrapped at `klippy:ready` and the active tool's carriage re-asserted afterwards.  Config-time validation: the carriage and extruder exist, no two tools share either, the offset has at most one entry per kinematic axis and at least one per axis up to and including the last bed axis (entries past that are zero, so appending an axis to the roster does not invalidate every tool, while a forgotten bed value is refused rather than read as zero; padded tools are named at startup), the bed-axis entries are equal, and the park position is on the carriage's rail | a macro table of relative pairwise offsets needs *N*(*N*-1) entries and drifts when one is wrong; an absolute `SET_GCODE_OFFSET Z=` discards babysteps and `z_tilt` corrections; `SET_DUAL_CARRIAGE CARRIAGE=0\|1` stops resolving once a third carriage exists; homing leaves the carriage it homed last active, so a bare `G28` mid-print would hand the rest of the file to the wrong nozzle |
 | `printers/turn-v4/printer.cfg`, `sim/printer.sim.cfg` | the `T0`/`T1` macros are one line each over `TOOL_CHANGE`; the roster moved into `[tool_changer]`.  **T1's offset is `0, -6, 0.4, 0.4, 0.4`**, from the machine's live `[print_journal] tool_offset_extruder1`; the old macros carried 0.8 | the old value was stale, and the bed entries have to be equal or a tool change tilts the plate |
 
-Two rules in that module are not preferences:
+Three rules in that module are not preferences:
 
+- **An offset may stop short only after the last bed axis.** Entries for
+  axes appended after the bed - a rotary table - are optional, so adding
+  one does not invalidate every `[tool ...]` section. A missing *bed*
+  entry is refused by name: zero satisfies the equal-bed rule below, so
+  `offset: 0, -6` would load, pass every check, and print 0.4 mm off on
+  every layer of that tool.
 - **The bed-axis offsets of a tool must be equal.** The differences
   between the bed motors *are* the bed's tilt, so unequal entries tilt
   the plate on a tool change instead of lifting it, and every non-planar

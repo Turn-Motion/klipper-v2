@@ -85,8 +85,9 @@ class Tool:
                 % (self.full_name, self.carriage_name))
         # Offsets are stored absolute, against the reference tool.  The
         # length is checked against the axis count at connect time,
-        # because the kinematics do not exist yet.  Fewer entries than
-        # the machine has axes is allowed; see get_offset.
+        # because the kinematics do not exist yet.  An offset may stop
+        # short after the last bed axis, but not before it; see
+        # get_offset and the checks at connect.
         self.offset = config.getfloatlist('offset', None)
         self.retraction = []
         for option, param in RETRACT_PARAMS:
@@ -102,6 +103,8 @@ class Tool:
         # offset in the axes that carry it; an axis added to the roster
         # later - a rotary table, say - is not somewhere the nozzle
         # "is", so adding one must not invalidate every tool section.
+        # Connect-time validation has already refused anything short of
+        # the last bed axis, so this only ever pads appended axes.
         offset = list(self.offset or [])
         offset += [0.] * (axis_count - len(offset))
         return offset
@@ -174,6 +177,11 @@ class ToolChanger:
         axis_names = self._axis_names()
         self.axis_count = len(axis_names)
         bed_axes = self._bed_axes()
+        # An offset has to carry a value for every axis up to and
+        # including the last bed axis; only axes appended after those
+        # may be left off.  With no bed axes at all there is nothing to
+        # append after, so the full roster is required.
+        required = max(bed_axes) + 1 if bed_axes else self.axis_count
         kin = axis_roster.get_kinematics(self.printer)
         self.dc_module = getattr(kin, 'dc_module', None)
         stepper_enable = self.printer.lookup_object('stepper_enable')
@@ -200,11 +208,27 @@ class ToolChanger:
                     " %d kinematic axes (%s)."
                     % (tool.full_name, len(tool.offset), self.axis_count,
                        axis_names.upper()))
+            if tool.offset is not None and len(tool.offset) < required:
+                # A bed axis left off would read as zero, and zeros pass
+                # the equal-bed rule below, so the tool would print at
+                # the wrong height on every layer with nothing but a
+                # note to say so.  Refuse it instead.
+                raise config_error(
+                    "[%s] offset: has %d entries, so %s %s no value.  An"
+                    " offset may stop short only after the last bed axis"
+                    " (%s); a bed offset left off would read as zero and"
+                    " print at the wrong height."
+                    % (tool.full_name, len(tool.offset),
+                       ' '.join([axis_names[a].upper() for a
+                                 in range(len(tool.offset), required)]),
+                       'has' if len(tool.offset) == required - 1
+                       else 'have', axis_names[:required].upper()))
             if tool.offset is not None \
                     and len(tool.offset) < self.axis_count:
-                # Legal - the trailing axes are zero - but a value left
-                # off by accident looks exactly the same, so say which
-                # axes were filled in rather than let it pass silently.
+                # Legal past the bed axes - an appended rotary table is
+                # not somewhere the nozzle "is" - but a value left off
+                # by accident looks the same, so name it rather than let
+                # it pass silently.
                 self._padded.append(
                     "%s: %d of %d given, %s taken as zero"
                     % (tool.name, len(tool.offset), self.axis_count,
