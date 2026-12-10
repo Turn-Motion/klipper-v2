@@ -20,6 +20,8 @@
 #                               simulated plate
 #        test/bed_joint/*.py  - BED_JOINT_CALIBRATE end to end, the homing
 #                               checks, the print journal and pause/resume
+#        test_idex_carriages.py - the real idex clearance arithmetic for
+#                               two carriages that share an axis
 #        test_safety_checks.py - [CartesianXY3ZSafety]'s move gate, which
 #                               both printer.cfg and the sim profiles run
 #                               with disable_safety_checks: True
@@ -100,6 +102,9 @@ python /klipper/test/test_z_tilt_command.py || fail "test_z_tilt_command.py"
 echo
 # The batch stages below cannot cover this: they run with
 # disable_safety_checks: True, as the machine does.
+echo "--- test_idex_carriages.py (carriage clearance on a shared axis) ---"
+python /klipper/test/test_idex_carriages.py || fail "test_idex_carriages.py"
+echo
 echo "--- test_safety_checks.py (the bed safety module's move gate) ---"
 python /klipper/test/test_safety_checks.py || fail "test_safety_checks.py"
 echo

@@ -235,6 +235,7 @@ that calls `AxisKinematics`.  Do not subclass an existing flavour.
 | `test/bed_joint/` | **fork-only** | the TurnV4 print tools against fakes of the printer objects they touch: `test_home_check.py` (touches, re-home shift, steps, `REHOME_XY`, and that a failed re-home still restores the carriage), `test_motor_load.py` (with the real TMC register tables; the CSV's position columns across both rosters, and the sampling-interval floor), `test_pause_resume.py` and `test_print_journal.py` (with the real `gcode_move`, including the per-roster `tool_offset_` arity).  The fakes are parametrised by axis roster, so each file runs its cases on `xyzab` and on `xyzabr`.  Each runs standalone: `python test/bed_joint/test_home_check.py` |
 | `test/test_safety_checks.py` | **fork-only** | `[CartesianXY3ZSafety]`'s `check_move`, against `printer.cfg`'s own values: the A/B coupling and gap, the rail limits, the nozzle/bed collision, the A/B rail keep-out in Y, that the midpoint of a move is sampled and not only its ends, and that `max_ab_discrepancy` admits the calibration's +-15 degree poses at 300 mm while refusing them at the old 15.  It exists because every config in the tree disables the module, so nothing else runs a single one of those checks |
 | `test/test_uv_derived.py` | **fork-only** | the derived carriage equations against `test/reference`, with the compiled C solver required |
+| `test/test_idex_carriages.py` | **fork-only** | the real `DualCarriages.get_kin_range` for two carriages that share an axis: the two gantries home away from each other, so the pair goes through the clearance branch, and gantry 2's travel is held `safe_distance` clear of wherever gantry 1 is actually parked - not of its rail end.  Pins that `safe_distance: 0` removes that limit outright, which is correct for two X carriages on different gantries and wrong for the gantries themselves.  Nothing else covers it: the tool_changer tests fake the carriage module, and a sim profile cannot easily assert on a move being refused |
 | `test/test_tool_changer.py` | **fork-only** | real tool changes through the real g-code dispatcher, `gcode_move` and `PrinterHoming` (only the rails are faked, by the test's `kin.home`): that offsets are applied as a difference and so leave babysteps and `z_tilt` corrections intact, that three carriages work (where `CARRIAGE=0\|1` stops resolving), that the carriage is re-asserted after a full `G28`, after a `G28 X Y`, after a bare `home_axes()` call with no command in front of it - the `REHOME_XY` path - and when the extruder already matches, that the bed is lifted by an equal delta before anything moves sideways, and that a roster which cannot be right is refused at startup.  Every one of those has been checked by breaking the module and watching the test fail |
 | `sim/verify-axes.sh` | **fork-only** | one build, every unit suite (`test/bed_joint/` included, looped so a new one needs no edit here) and seven batch profiles: the gate for every flavour |
 | `sim/compare_moves.py` | **fork-only** | diffs two `[move_capture]` captures move by move |
@@ -259,6 +260,32 @@ compiled solver (and only when `REQUIRE_C_SOLVER=1`).
 | `klippy/kinematics/idex_modes.py` | the active-carriage bookkeeping is keyed by axis rather than indexed into a fixed `[False] * 3`, and the axis letter in two error paths comes from `axis_roster` instead of indexing a literal `'xyz'` | this fork's roster decides how many axes there are and in what order, so a literal index is wrong by construction |
 | `klippy/extras/tool_changer.py` | **fork-only**: `[tool_changer]` plus a `[tool <name>]` section per tool.  `carriage` and `park` are **lists**, one entry per axis the tool rides on; every one of them is activated on a change and re-asserted after a home.  Offsets are stored **absolute** against a reference tool and applied as `incoming - outgoing` through `SET_GCODE_OFFSET`'s `*_ADJUST` form.  Carriages are addressed **by name**.  The active tool is state the module holds, reported - never silently corrected - when it disagrees with the selected extruder.  The active tool's carriage is re-asserted on **`homing:home_axes_end`** - not by wrapping the `G28` command, which would miss `REHOME_XY` and lose to `[homing_override]`.  Config-time validation: the carriage and extruder exist, no two tools share an extruder, a shared carriage is parked at one agreed position, no two tools have identical carriages and no tool has two carriages on one axis, the offset has at most one entry per kinematic axis and at least one per axis up to and including the last bed axis (entries past that are zero, so appending an axis to the roster does not invalidate every tool, while a forgotten bed value is refused rather than read as zero; padded tools are named at startup), the bed-axis entries are equal, and the park position is on the carriage's rail | a macro table of relative pairwise offsets needs *N*(*N*-1) entries and drifts when one is wrong; an absolute `SET_GCODE_OFFSET Z=` discards babysteps and `z_tilt` corrections; `SET_DUAL_CARRIAGE CARRIAGE=0\|1` stops resolving once a third carriage exists; homing leaves the carriage it homed last active, so a `G28` mid-print would hand the rest of the file to the wrong nozzle |
 | `printers/turn-v4/printer.cfg`, `sim/printer.sim.cfg` | the `T0`/`T1` macros are one line each over `TOOL_CHANGE`; the roster moved into `[tool_changer]`.  **T1's offset is `0, -6, 0.4, 0.4, 0.4`**, from the machine's live `[print_journal] tool_offset_extruder1`; the old macros carried 0.8 | the old value was stale, and the bed entries have to be equal or a tool change tilts the plate |
+
+Two things about a second *gantry* are not settled by any of this, and
+are limitations rather than decisions:
+
+- **`[CartesianXY3ZSafety]` does not know a parked carriage exists.**
+  Every check works from `move.end_pos` - the active toolhead - and one
+  nozzle envelope; the module contains no reference to a carriage. With
+  two nozzles on one gantry that was tolerable, because the parked
+  carriage sat on the same gantry as the printing one. With a second
+  gantry, a whole gantry parks at one end of the Y rail while the other
+  prints, and the bed tilts to a steep pitch with A, B and Z near their
+  rails. Whether a parked gantry clears the tilted plate is therefore
+  **unchecked**, not checked-and-permitted. It needs the machine's
+  geometry and a parked-carriage envelope per carriage; the positions
+  themselves are available from `idex_modes`
+  (`save_dual_carriage_state`'s `carriage_positions`). Every shipped
+  config also sets `disable_safety_checks: True`, so nothing is checked
+  today in any case.
+- **The park sweep is an ordering guarantee, not a clearance one.**
+  `TOOL_CHANGE` lifts the bed by `clearance` (one global value,
+  default 2 mm) and only then parks, so the order is fixed - the same
+  rule as the start sequence, collisions fixed by move order rather
+  than by speed. But parking a *gantry* sweeps both its nozzles across
+  the part in Y, where parking an X carriage swept one across it in X.
+  Whether 2 mm is enough for that is a machine measurement, and
+  `clearance` is not per-tool.
 
 Three rules in that module are not preferences:
 

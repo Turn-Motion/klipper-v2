@@ -49,6 +49,16 @@ the base config needs no edit.
 
 ## Turn V4
 
+`turn-v4/` has **no third tool**. The machine has one - a second gantry
+with its own X and its own Y - and the firmware can now express it
+(`[dual_carriage <name>]` sections and a list-valued `carriage`), but
+three of its numbers have not been measured: T2's offset from T0, the
+mechanical clearance between the two gantries, and whether the parked
+gantries clear a tilted bed. `sim/printer.sim.gantry.cfg` is that
+machine with invented values, for the test gate only; it says so in its
+own header. Nothing goes in here until the machine is measured, because
+a placeholder in this folder is a placeholder on the printer.
+
 `turn-v4/` matches the machine as of 2026-12-09, ported to this build.
 Three things differ from the config the machine booted that day, all
 deliberate:
