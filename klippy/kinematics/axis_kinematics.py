@@ -476,8 +476,17 @@ class AxisKinematics:
             move.limit_speed(effective_v, effective_a)
     def get_status(self, eventtime):
         homed = "".join([axis.name for axis in self.axes if axis.is_homed()])
+        # bed_axes is here for the g-code macros.  A macro that lifts the
+        # bed has to move every bed motor by the SAME amount or it tilts
+        # the plate instead of raising it, and Jinja cannot ask
+        # axis_roster which motors those are.  Publishing the letters is
+        # what lets one shared macro file serve a one-screw bed and a
+        # three-screw one without naming an axis.
+        bed = "".join([self.axes[index].name
+                       for index in self.get_bed_axes()])
         res = {
             'homed_axes': homed,
+            'bed_axes': bed,
             'axis_minimum': self.axes_min,
             'axis_maximum': self.axes_max,
         }
