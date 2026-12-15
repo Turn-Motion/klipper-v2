@@ -25,6 +25,8 @@
 #        test_safety_checks.py - [CartesianXY3ZSafety]'s move gate, which
 #                               both printer.cfg and the sim profiles run
 #                               with disable_safety_checks: True
+#        test_config_templates.py - every machine config and shared macro
+#                               file parses and every template compiles
 #        test_uv_derived.py   - the derived carriage equations against the
 #                               vendored reference solver, with the compiled
 #                               C solver REQUIRED
@@ -38,6 +40,12 @@
 #        cartesianxy3zr   the same machine plus the rotary R axis
 #      and one more that drives real tool changes against the real
 #      [dual_carriage] module, the real rails and the real limits.
+#
+#   5. the shared client macros (config/turn-client-macros.cfg) on the
+#      six-axis machine: that a pause backs the bed off without tilting
+#      it, that the clearance clamps to the room the tightest bed axis
+#      has, that the jog macro passes A, B and R, and that a resume
+#      lands back on the pause position.
 #
 # Run with:
 #   docker compose -f docker-compose.sim.yml run --rm \
@@ -55,7 +63,7 @@ find /klipper/scripts -name "*.sh" -exec sed -i 's/\r//' {} + 2>/dev/null || tru
 sed -i 's/\r//' /klipper/Makefile 2>/dev/null || true
 
 echo "============================================================"
-echo " [1/10] clean build tree"
+echo " [1/11] clean build tree"
 echo "============================================================"
 # c_helper.so is NOT built by make - klippy compiles it lazily on first
 # start.  Removing it forces a fresh compile below, which is what actually
@@ -67,7 +75,7 @@ echo "--> clean OK"
 
 echo
 echo "============================================================"
-echo " [2/10] building Linux host MCU (out/klipper.elf + .dict)"
+echo " [2/11] building Linux host MCU (out/klipper.elf + .dict)"
 echo "============================================================"
 cp /klipper/sim/linux-mcu.config /klipper/.config
 make olddefconfig CROSS_PREFIX= CC=gcc >/dev/null 2>&1
@@ -83,7 +91,7 @@ echo "--> Linux MCU OK"
 
 echo
 echo "============================================================"
-echo " [3/10] unit tests"
+echo " [3/11] unit tests"
 echo "============================================================"
 echo "--- test_axis_motion.py (roster, distance groups, move checking) ---"
 python /klipper/test/test_axis_motion.py || fail "test_axis_motion.py"
@@ -108,6 +116,13 @@ echo
 echo "--- test_safety_checks.py (the bed safety module's move gate) ---"
 python /klipper/test/test_safety_checks.py || fail "test_safety_checks.py"
 echo
+# The machine configs under printers/ are never booted anywhere - they
+# name real MCU pins and include files that live on the printer.  This
+# parses them the way Klipper does and compiles every macro in them,
+# which is the only automatic check they get.
+echo "--- test_config_templates.py (every machine config parses) ---"
+python /klipper/test/test_config_templates.py || fail "test_config_templates.py"
+echo
 
 # BED_JOINT_CALIBRATE and the print-side modules: eleven suites, each
 # runnable on its own.  Looped rather than listed so a new one is picked
@@ -131,7 +146,7 @@ run_profile () {
     local label="$1" cfg="$2" gcode="$3" step="$4"
     echo
     echo "============================================================"
-    echo " [$step/10] klippy batch: $label"
+    echo " [$step/11] klippy batch: $label"
     echo "        config: $cfg"
     echo "        gcode : $gcode"
     echo "============================================================"
@@ -212,6 +227,12 @@ run_profile "toolchange" /klipper/sim/printer.sim.cfg \
 
 run_profile "gantry" /klipper/sim/printer.sim.gantry.cfg \
             /klipper/gcode/gantry_tool_check.gcode 10
+
+# The shared client macros.  A pause on a three-screw bed is the case the
+# stock Mainsail macros get wrong: they lift Z alone, and the difference
+# between the bed motors IS the bed's tilt.
+run_profile "clientmacros" /klipper/sim/printer.sim.turnrot.cfg \
+            /klipper/gcode/turnrot_pause_check.gcode 11
 
 echo
 echo "--- derived carriage positions (uvderived only) ---"
@@ -343,6 +364,93 @@ print("T2 was selected and restored on BOTH of its axes")
 GPY
 
 echo
+echo "--- pause, resume and jog through the shared client macros ---"
+# turnrot_pause_check.gcode takes ten GET_POSITION readings at points its
+# own header numbers.  Everything asserted below is arithmetic that was
+# known before the run: the bed starts 0.2 and 1.0 mm out of level and
+# has to still be 0.2 and 1.0 mm out of level after every bed move, the
+# clearance is 5 mm where there is room and exactly 2.0 mm where Z has
+# only 2.0 mm left, and a resume has to land back on the position the
+# pause was taken at.
+python - <<'CMPY' || fail "clientmacros: the client macros moved the wrong things"
+import re, sys
+
+LOG = '/tmp/klippy_clientmacros.log'
+TOL = 1e-4
+rows = []
+for line in open(LOG):
+    if not line.startswith('toolhead: '):
+        continue
+    rows.append(dict((m.group(1), float(m.group(2))) for m in
+                     re.finditer(r'([A-Z]):(-?[0-9.]+)', line)))
+if len(rows) != 10:
+    sys.exit("expected ten GET_POSITION readings, got %d" % (len(rows),))
+BED = ('Z', 'A', 'B')
+for i, r in enumerate(rows, 1):
+    print("  %2d  %s" % (i, " ".join("%s=%.4f" % (a, r[a])
+                                     for a in "XYZABRE")))
+
+def close(got, want, what):
+    if abs(got - want) > TOL:
+        sys.exit("%s: %.6f, expected %.6f" % (what, got, want))
+
+def bed_delta(a, b, what, want):
+    # Every bed axis has to move by the SAME amount, or the move tilted
+    # the bed instead of raising it.
+    deltas = [rows[b][ax] - rows[a][ax] for ax in BED]
+    if max(deltas) - min(deltas) > TOL:
+        sys.exit("%s tilted the bed: Z/A/B moved %s" % (what, deltas))
+    close(deltas[0], want, "%s bed move" % (what,))
+    return deltas[0]
+
+# 2 -> 3  the pause.  5 mm of room everywhere, so 5 mm it is.
+bed_delta(1, 2, "pause", 5.0)
+close(rows[2]['X'], 40.0, "pause park X")
+close(rows[2]['Y'], -90.0, "pause park Y")
+
+# 3 -> 4  the resume returns to the position the pause was taken at.
+for ax in "XYZABR":
+    close(rows[3][ax], rows[1][ax], "resume %s" % (ax,))
+
+# 5  the jog passes R, which the stock macro drops, and leaves the bed be.
+close(rows[4]['X'], 120.0, "jog X")
+close(rows[4]['Y'], 20.0, "jog Y")
+close(rows[4]['R'], 30.0, "jog R")
+for ax in BED:
+    close(rows[4][ax], rows[3][ax], "jog left %s alone" % (ax,))
+
+# 6  ...and A and B, relative.
+bed_delta(4, 5, "relative bed jog", -3.0)
+
+# 7 -> 8  Z has 2.0 mm left and the others have well over 100, so the
+# 50 mm that was asked for comes out as 2.0 mm on ALL THREE.  A macro
+# that clamped per axis instead would move Z by 2 and the others by 50.
+bed_delta(6, 7, "clamped clearance", 2.0)
+close(rows[7]['Z'], 438.8, "clamped clearance stops at Z's maximum")
+
+# 10  a cancel that was not preceded by a pause still backs the bed off
+# and parks.
+bed_delta(8, 9, "cancel", 5.0)
+close(rows[9]['X'], 40.0, "cancel park X")
+close(rows[9]['Y'], -90.0, "cancel park Y")
+
+# The filament hooks.  These are the EXTRUDER's own positions, so G92
+# does not show up in them - the g-code set the E origin to 500 and left
+# the extruder at 0.  The configured retract is 1 mm, so a pause has to
+# leave the extruder at -1 and a resume has to bring it back to 0.  A
+# retract written without M83 would be an ABSOLUTE move to E=-1, which
+# against an origin of 500 winds 499 mm of filament IN; that is the
+# failure these four numbers are here to catch.
+close(rows[1]['E'], 0.0, "E before the pause")
+close(rows[2]['E'], -1.0, "the pause retract")
+close(rows[3]['E'], 0.0, "the resume unretract")
+close(rows[9]['E'], -1.0, "the cancel retract")
+
+print("pause/resume/cancel keep the bed's tilt, the clearance clamps to"
+      " 2.0 mm, the jog reaches A/B/R, and the retract is relative")
+CMPY
+
+echo
 echo "============================================================"
 echo " ${GRN}ALL CHECKS PASSED${RST}"
 echo "   cartesianxy3z    - baseline, five axes"
@@ -352,4 +460,6 @@ echo "   bed levelling    - Z_TILT_ADJUST converges in one pass"
 echo "   rotary travel    - R really moves, and ends where commanded"
 echo "   tool changes     - offsets applied as a difference, T1 survives G28"
 echo "   two gantries     - a tool with its own X and Y, on both axes"
+echo "   client macros    - pause/resume/jog keep the bed's tilt, and"
+echo "                      reach every axis the machine has"
 echo "============================================================"
