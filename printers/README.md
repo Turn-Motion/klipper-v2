@@ -182,4 +182,7 @@ cancel and every tool change drives the bed into the part.
 - **`CALIBRATE_Z_OFFSET` now requires `EXPECTED=`** - the bed coordinate
   the probe should trigger at. It cannot be derived from this file, and
   the old version applied the raw reading instead, which moved the bed by
-  about 10 mm.
+  about 10 mm. It approaches with `_TURN_BED_TO HEIGHT={EXPECTED + GAP}`
+  (`GAP` defaults to 5), so the bed reaches the probe with its tilt
+  intact rather than being flattened on the way, as the old
+  `G0 Z10 A10 B10` did.

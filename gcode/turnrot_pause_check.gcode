@@ -14,6 +14,7 @@
 ;   8  after asking for 50 mm of clearance that is not there
 ;   9  bed brought back in
 ;  10  cancelled
+;  11  bed taken to an absolute height with its tilt intact
 
 G28
 GET_POSITION                       ; 1
@@ -63,3 +64,11 @@ GET_POSITION                       ; 9
 ; before it parks.
 CANCEL_PRINT
 GET_POSITION                       ; 10
+
+; _TURN_BED_TO puts the FIRST bed axis where it is asked and carries the
+; others by the same delta.  The bed is at 305/305/305 here (the cancel
+; flattened nothing - it moved all three by 5 from 300/300/300), so put
+; a tilt back first and check it survives the move.
+G1 Z305 A305.4 B306.2 F1200
+_TURN_BED_TO HEIGHT=200
+GET_POSITION                       ; 11

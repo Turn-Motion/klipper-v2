@@ -383,8 +383,8 @@ for line in open(LOG):
         continue
     rows.append(dict((m.group(1), float(m.group(2))) for m in
                      re.finditer(r'([A-Z]):(-?[0-9.]+)', line)))
-if len(rows) != 10:
-    sys.exit("expected ten GET_POSITION readings, got %d" % (len(rows),))
+if len(rows) != 11:
+    sys.exit("expected eleven GET_POSITION readings, got %d" % (len(rows),))
 BED = ('Z', 'A', 'B')
 for i, r in enumerate(rows, 1):
     print("  %2d  %s" % (i, " ".join("%s=%.4f" % (a, r[a])
@@ -446,8 +446,17 @@ close(rows[2]['E'], -1.0, "the pause retract")
 close(rows[3]['E'], 0.0, "the resume unretract")
 close(rows[9]['E'], -1.0, "the cancel retract")
 
+# 11  _TURN_BED_TO is the tilt-preserving counterpart of "G1 Z<h> A<h>
+# B<h>".  The bed went to 305 / 305.4 / 306.2 and was then asked for 200,
+# so the first bed axis lands on 200 and the other two keep their 0.4 and
+# 1.2 - where a plain absolute move would have made all three 200.
+close(rows[10]['Z'], 200.0, "_TURN_BED_TO put the first bed axis on 200")
+close(rows[10]['A'] - rows[10]['Z'], 0.4, "_TURN_BED_TO kept A's offset")
+close(rows[10]['B'] - rows[10]['Z'], 1.2, "_TURN_BED_TO kept B's offset")
+
 print("pause/resume/cancel keep the bed's tilt, the clearance clamps to"
-      " 2.0 mm, the jog reaches A/B/R, and the retract is relative")
+      " 2.0 mm, the jog reaches A/B/R, the retract is relative, and"
+      " _TURN_BED_TO moves to a height without levelling")
 CMPY
 
 echo
