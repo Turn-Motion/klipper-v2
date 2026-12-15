@@ -8,6 +8,8 @@ printers/
   turn-v4/
     printer.cfg      the machine
     uv.cfg           the derived U/V bed joint carriages and their board
+  turn-rot/
+    printer.cfg      the machine
 ```
 
 The folder is the unit, not the file. A machine's config is never one
@@ -35,6 +37,23 @@ tracked here - `mainsail.cfg` comes with Mainsail, and `probe.cfg`
 carries probe settings that are calibrated per machine. The `[include]`
 lines stay in `printer.cfg`, so the folder is not loadable as it stands;
 it is the fork's half of the machine's config, not the whole of it.
+
+One include *is* fork code:
+[`config/turn-client-macros.cfg`](../config/turn-client-macros.cfg),
+which replaces the PAUSE / RESUME / CANCEL_PRINT / `_CLIENT_*` macros
+`mainsail.cfg` installs. Klipper resolves an `[include]` relative to the
+file that wrote it, and on the Pi `printer.cfg` sits in
+`~/printer_data/config/`, so the file has to be **copied next to it** and
+included by its bare name:
+
+```
+cp config/turn-client-macros.cfg ~/printer_data/config/
+```
+
+It must come **after** `[include mainsail.cfg]`. Klipper's config parser
+runs with `strict=False`, so a second `[gcode_macro PAUSE]` replaces the
+first rather than erroring, and the last definition is the one that
+runs.
 
 ## Adding a printer
 
@@ -102,3 +121,65 @@ up. Two things to know before that test:
   solved against a guess. A run against the actual bed is unaffected. The settings are kept verbatim because they were measured on this
 machine, and a fresh `[bed_joint_calibrate]` default would quietly
 replace a measured pivot depth with a guess.
+
+## Turn Rot
+
+`turn-rot/` matches the machine as of 2026-12-11. Six kinematic axes -
+X Y Z A B R - on `cartesianxy3zr`, with hand-written `T0`/`T1` macros
+over a live `[dual_carriage]`, and rotary homing done by an operator
+rather than by an endstop.
+
+**It has never been booted on this build either**, and most of its
+numbers are still printer-2's. Its own header carries the machine's TODO
+list; the four that matter most are `rotation_distance` on every axis,
+the bed drivers' `run_current` (TMC2209s top out near 1.2 A where
+printer-2 uses 3 A on TMC5160), the rotary `gear_ratio`, and the 47 mm.
+
+### The 47 mm
+
+The three bed endstops read 354.6 / 307.7 / 307.2, and the spans below
+them differ by the same amount. On turn-v4 the three agree within a
+millimetre, which is what a common datum looks like. Until someone
+measures the three endstop heights directly, no absolute bed move is
+safe: sending Z, A and B to one height flattens whatever difference they
+hold, and the difference between the bed motors **is** the bed's tilt.
+`TURNROT_HOME_3`'s `G1 Z250 A250 B250` did exactly that and is gone;
+`BED_GOTO` still does it, deliberately, and now says so.
+
+### bed_away is the one value to check first
+
+`config/turn-client-macros.cfg` needs to know which way the bed
+coordinate runs, and this config and the machine disagree about it. The
+`[stepper_z]` comment says "Homes to MAX (upward)", which would mean a
+larger coordinate is *closer* to the nozzle. Everything else assumes the
+opposite: `T0` and `T1` back the bed off with `+2`,
+`CALIBRATE_Z_OFFSET` approaches at 10 and retreats to 50, and the fork's
+own code (`home_check`'s `park_bed`, `tool_changer`'s bed lift) takes
+increasing to mean further away. `variable_bed_away: 1` follows the
+majority, but it is a guess until one move settles it:
+
+```
+G28
+_TURN_BED_CLEARANCE DISTANCE=5
+```
+
+If the bed moves *towards* the nozzle, set `variable_bed_away: -1` and
+fix the `[stepper_z]` comment. Get this wrong and every pause, every
+cancel and every tool change drives the bed into the part.
+
+### What is still missing
+
+- **No park point.** `variable_park_x` and `variable_park_y` are `None`,
+  so a pause backs the bed off and leaves the toolhead where it is.
+  Fill them in once this frame's safe corner is measured; an invented
+  one sweeps the nozzle across the part, which is worse than not parking.
+- **No `[extruder1]`.** T1's filament drive is still a
+  `[manual_stepper e1]` with no heater or thermistor pins, so `T1`
+  raises an error before anything moves.
+- **`Z_TILT_ADJUST` is commented out** in `TURNROT_HOME_3` and depends on
+  `probe.cfg`, which is not in this repo. `[z_tilt]` itself is
+  configured and its `z_positions` are frame geometry, so they transfer.
+- **`CALIBRATE_Z_OFFSET` now requires `EXPECTED=`** - the bed coordinate
+  the probe should trigger at. It cannot be derived from this file, and
+  the old version applied the raw reading instead, which moved the bed by
+  about 10 mm.

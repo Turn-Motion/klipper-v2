@@ -543,6 +543,61 @@ a handler did.
 Every change writes one line to `klippy.log`, so a field log says which
 nozzle printed which part of a file.
 
+### Client macros
+
+Mainsail and Fluidd drive the printer through a fixed set of macro names
+- `PAUSE`, `RESUME`, `CANCEL_PRINT`, `_TOOLHEAD_PARK_PAUSE_CANCEL`,
+`_CLIENT_LINEAR_MOVE`, `_CLIENT_RETRACT`, `_CLIENT_EXTRUDE` - and ship
+their own definitions in `mainsail.cfg`. Those definitions know four
+g-code letters: X, Y, Z and E. On these machines that is wrong twice
+over.
+
+The first way is quiet. `_CLIENT_LINEAR_MOVE` builds its move from the
+letters it knows, so a jog button for A, B or R emits a bare `G1 F...`
+and nothing moves, with no error anywhere.
+
+The second way is not quiet, it is dangerous. The stock pause park lifts
+Z on its own. On a bed carried by three screws the *difference* between
+the bed motors is the bed's tilt, so moving one of them does not raise
+the bed - it rotates the plate about the other two, into whatever is
+being printed.
+
+`config/turn-client-macros.cfg` replaces the whole set. It is included
+after `mainsail.cfg`, which works because Klipper parses with
+`strict=False`: a second `[gcode_macro PAUSE]` replaces the first instead
+of erroring, and the last definition wins. Three properties are worth
+knowing:
+
+- **It names no axis.** The bed roster comes from
+  `printer.toolhead.bed_axes` and the g-code letters from
+  `printer.gcode_move.axis_map`, so the same file serves `xyzab`,
+  `xyzabr` and a single-screw cartesian. `bed_axes` exists for exactly
+  this: Jinja cannot call `axis_roster`, so the kinematics publishes the
+  letters instead.
+- **Every bed move is one delta on every bed axis**, clamped to the room
+  the tightest of them has left. A bed near the end of its travel gets a
+  shorter move, never a tilt. The clamp is computed in g-code
+  coordinates - `axis_maximum` is kinematic, so the current
+  `homing_origin` is subtracted first; mixing the two puts a park
+  outside the rails.
+- **Nothing is invented.** `variable_bed_away` states which way the bed
+  coordinate runs and has no safe default to fall back on, so a machine
+  states it and checks it. With `park_x`/`park_y` unset the toolhead is
+  left where it stands rather than sent to a guessed corner.
+
+A machine whose tools part with their filament in some particular way
+overrides `_TURN_PAUSE_FILAMENT` and `_TURN_RESUME_FILAMENT` rather than
+the pause itself. The default pair retract and unretract through
+`_CLIENT_EXTRUDE`, which sets `M83` first: Klipper leaves absolute
+extrusion **on** by default, so a retract written as a bare `G1 E-1`
+travels to E=-1, which part-way through a print is metres of filament.
+
+`printers/turn-rot/printer.cfg` includes the shared file.
+`printers/turn-v4/printer.cfg` still carries its own copy - it has
+per-tool filament handling and a line-seek resume that the shared file
+leaves to the hooks - so a change to pause behaviour currently has to be
+made in both.
+
 ## 5. What changes for the operator
 
 | Area | Difference from upstream |
@@ -555,7 +610,7 @@ nozzle printed which part of a file.
 | `Z_TILT_ADJUST` | Corrects the three bed motors in one coordinated move and applies session g-code offsets so they all report the same coordinate. Offsets reset on the next `G28`. |
 | Probing | Lifts and descents move every bed motor by the same delta, so a tilt correction survives them. `probe_travel_limit` (default `max(-1.5, position_min)`) bounds a descent. |
 | Extrusion | `max_extrude_cross_section` is **not enforced**, only logged: the move distance includes bed travel, so the ratio is not meaningful on this machine. |
-| Status | `toolhead.position`, `axis_minimum` and `axis_maximum` carry every axis; `homed_axes` uses the roster letters. With the carriages fitted, `bed_joint_carriages` reports their positions. |
+| Status | `toolhead.position`, `axis_minimum` and `axis_maximum` carry every axis; `homed_axes` uses the roster letters, and `bed_axes` gives the vertical ones so a macro can move the bed without naming it. With the carriages fitted, `bed_joint_carriages` reports their positions. |
 | Tools | `TOOL_CHANGE TOOL=<name>` and `TOOL_LIST` on a machine with `[tool_changer]`; `T0`/`T1` are one-line macros over them. |
 
 ## 6. Known limitations
