@@ -146,6 +146,23 @@ hold, and the difference between the bed motors **is** the bed's tilt.
 `TURNROT_HOME_3`'s `G1 Z250 A250 B250` did exactly that and is gone;
 `BED_GOTO` still does it, deliberately, and now says so.
 
+### The Pi's klippy is older than `bed_axes`
+
+The shared macros ask the toolhead which axes carry the bed. A klippy
+built before that status key existed answers nothing, and the macros
+then refuse every bed move rather than risk tilting the plate - correct,
+but it leaves the machine with no working `PAUSE`, which is what the
+first run on the machine hit. `variable_bed_axes: 'zab'` in this
+config's `_TURN_CLIENT` block is the bridge: the machine declaring its
+own three bed motors. The status key wins over it wherever it exists, so
+the line does nothing on an updated build and can be left alone.
+
+Verified by stage 12 of `sim/verify-axes.sh`, which runs the whole
+pause/resume/jog sequence against a copy of klippy with the key removed:
+with nothing declared every bed move refuses and names both ways out,
+with a letter that is not an axis it refuses before moving, and with
+`zab` declared all eleven positions match the real build's.
+
 ### bed_away is the one value to check first
 
 `config/turn-client-macros.cfg` needs to know which way the bed

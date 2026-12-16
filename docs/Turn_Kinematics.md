@@ -574,6 +574,19 @@ knowing:
   `xyzabr` and a single-screw cartesian. `bed_axes` exists for exactly
   this: Jinja cannot call `axis_roster`, so the kinematics publishes the
   letters instead.
+
+  A klippy older than that status key reports nothing, and the macros
+  then refuse to move the bed rather than risk tilting it - safe, but it
+  leaves the machine without a working `PAUSE`. For that case
+  `_TURN_CLIENT`'s `variable_bed_axes` lets the *machine config* declare
+  its own letters (`zab` on a three-screw bed). The status key still
+  wins wherever it exists, so the declaration is inert on an updated
+  build and can be left in place. With neither source the bed moves
+  raise and name both ways out; a letter that is not an axis on this
+  machine raises before anything moves. Stage 12 of `sim/verify-axes.sh`
+  runs the whole pause/resume/jog sequence against a copy of klippy with
+  the key removed and requires all eleven positions to match the real
+  build's.
 - **Every bed move is one delta on every bed axis**, clamped to the room
   the tightest of them has left. A bed near the end of its travel gets a
   shorter move, never a tilt. The clamp is computed in g-code

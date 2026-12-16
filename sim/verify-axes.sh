@@ -47,6 +47,12 @@
 #      has, that the jog macro passes A, B and R, and that a resume
 #      lands back on the pause position.
 #
+#   6. the same macros against a COPY of klippy with the bed_axes status
+#      key removed - the live machine's case, a Pi running a build older
+#      than the key.  With nothing declared the bed moves must refuse and
+#      say how to fix it; with _TURN_CLIENT's variable_bed_axes set they
+#      must reproduce the real build's eleven positions exactly.
+#
 # Run with:
 #   docker compose -f docker-compose.sim.yml run --rm \
 #       --entrypoint /klipper/sim/verify-axes.sh klipper-sim
@@ -63,7 +69,7 @@ find /klipper/scripts -name "*.sh" -exec sed -i 's/\r//' {} + 2>/dev/null || tru
 sed -i 's/\r//' /klipper/Makefile 2>/dev/null || true
 
 echo "============================================================"
-echo " [1/11] clean build tree"
+echo " [1/12] clean build tree"
 echo "============================================================"
 # c_helper.so is NOT built by make - klippy compiles it lazily on first
 # start.  Removing it forces a fresh compile below, which is what actually
@@ -75,7 +81,7 @@ echo "--> clean OK"
 
 echo
 echo "============================================================"
-echo " [2/11] building Linux host MCU (out/klipper.elf + .dict)"
+echo " [2/12] building Linux host MCU (out/klipper.elf + .dict)"
 echo "============================================================"
 cp /klipper/sim/linux-mcu.config /klipper/.config
 make olddefconfig CROSS_PREFIX= CC=gcc >/dev/null 2>&1
@@ -91,7 +97,7 @@ echo "--> Linux MCU OK"
 
 echo
 echo "============================================================"
-echo " [3/11] unit tests"
+echo " [3/12] unit tests"
 echo "============================================================"
 echo "--- test_axis_motion.py (roster, distance groups, move checking) ---"
 python /klipper/test/test_axis_motion.py || fail "test_axis_motion.py"
@@ -146,7 +152,7 @@ run_profile () {
     local label="$1" cfg="$2" gcode="$3" step="$4"
     echo
     echo "============================================================"
-    echo " [$step/11] klippy batch: $label"
+    echo " [$step/12] klippy batch: $label"
     echo "        config: $cfg"
     echo "        gcode : $gcode"
     echo "============================================================"
@@ -459,6 +465,96 @@ print("pause/resume/cancel keep the bed's tilt, the clearance clamps to"
       " _TURN_BED_TO moves to a height without levelling")
 CMPY
 
+# ---------------------------------------------------------------------------
+# [12/12]  The same macros on a klippy that does not publish bed_axes.
+#
+# This is the live-machine case: the Pi runs a build older than the
+# bed_axes status key, so the roster cannot answer and the macros fall
+# back to _TURN_CLIENT's variable_bed_axes.  Three things have to hold.
+#
+#   * with NEITHER source, every bed move refuses and says so.  Silence
+#     here is the dangerous outcome: the caller's next line is a park,
+#     and a park that runs after a bed move that quietly did nothing
+#     sweeps the nozzle across the part at printing height.
+#   * a letter that is not an axis refuses too, before anything moves.
+#   * with the letters declared, the machine behaves EXACTLY as it does
+#     on a build that publishes them - all eleven readings identical.
+#
+# The old build is a COPY of klippy with the one line removed, so the
+# repo is never modified; the copy carries klippy/chelper, so the
+# compiled solvers come along with it.
+echo
+echo "============================================================"
+echo " [12/12] the client macros on a klippy without bed_axes"
+echo "============================================================"
+rm -rf /tmp/oldklippy
+cp -r /klipper/klippy /tmp/oldklippy
+python - <<'PATCHPY' || fail "oldbuild: could not remove the bed_axes status key"
+import io, sys
+p = '/tmp/oldklippy/kinematics/axis_kinematics.py'
+t = io.open(p).read()
+old = "            'bed_axes': bed,\n"
+if t.count(old) != 1:
+    sys.exit("expected exactly one bed_axes status line, found %d - if the"
+             " key moved, move this stage with it" % (t.count(old),))
+io.open(p, 'w').write(t.replace(old, ''))
+print("  old build prepared: the status key is gone")
+PATCHPY
+
+run_oldbuild () {   # label  extra-config
+    local label="$1" extra="$2"
+    local cfg="/tmp/old_${label}.cfg" log="/tmp/old_${label}.log"
+    { printf '[include /klipper/sim/printer.sim.turnrot.cfg]\n\n'
+      printf '[gcode_arcs]\nresolution: 1.0\n\n'
+      printf '%s' "$extra"; } > "$cfg"
+    rm -f "$log"
+    python /tmp/oldklippy/klippy.py "$cfg" \
+        -i /klipper/gcode/turnrot_pause_check.gcode \
+        -o "/tmp/old_ser_${label}.out" \
+        -d /klipper/out/klipper.dict -l "$log" >/dev/null 2>&1
+    echo "$?" > "/tmp/old_${label}.rc"
+}
+
+# (a) nothing declared: the bed must refuse, loudly.
+run_oldbuild nodeclare ""
+if [ "$(cat /tmp/old_nodeclare.rc)" = "0" ]; then
+    fail "oldbuild: a build without bed_axes ran the whole file - the bed moves have to refuse"
+fi
+if ! grep -q "variable_bed_axes is empty" /tmp/old_nodeclare.log; then
+    grep -iE "error|exception" /tmp/old_nodeclare.log | head -5
+    fail "oldbuild: it refused, but not with the message that says how to fix it"
+fi
+echo "  no bed_axes and nothing declared -> refused, and named both ways out"
+
+# (b) a letter this machine does not have.
+run_oldbuild typo "[gcode_macro _TURN_CLIENT]
+variable_bed_axes: 'zq'
+"
+if ! grep -q "is not an axis on this machine" /tmp/old_typo.log; then
+    fail "oldbuild: a bed axis letter that does not exist was accepted"
+fi
+echo "  a letter that is not an axis     -> refused before anything moved"
+
+# (c) declared: identical to the real build, reading for reading.
+run_oldbuild declared "[gcode_macro _TURN_CLIENT]
+variable_bed_axes: 'zab'
+"
+if [ "$(cat /tmp/old_declared.rc)" != "0" ]; then
+    sed '/^===== Config file =====/,/^=======================$/d' \
+        /tmp/old_declared.log | grep -iE "error|exception" | head -5
+    fail "oldbuild: the declared letters did not get the file to run"
+fi
+grep -E "^toolhead: " /tmp/old_declared.log > /tmp/old_declared.pos
+grep -E "^toolhead: " /tmp/klippy_clientmacros.log > /tmp/real.pos
+if ! diff -q /tmp/real.pos /tmp/old_declared.pos >/dev/null; then
+    echo "--- the build that publishes bed_axes ---"; cat -n /tmp/real.pos
+    echo "--- the build that does not, with the letters declared ---"
+    cat -n /tmp/old_declared.pos
+    fail "oldbuild: the declared letters moved the machine differently"
+fi
+echo "  the letters declared instead    -> all $(wc -l < /tmp/real.pos) readings identical to the real build"
+
+
 echo
 echo "============================================================"
 echo " ${GRN}ALL CHECKS PASSED${RST}"
@@ -471,4 +567,6 @@ echo "   tool changes     - offsets applied as a difference, T1 survives G28"
 echo "   two gantries     - a tool with its own X and Y, on both axes"
 echo "   client macros    - pause/resume/jog keep the bed's tilt, and"
 echo "                      reach every axis the machine has"
+echo "   old klippy       - without the bed_axes status key: refuses, or"
+echo "                      with the letters declared, behaves the same"
 echo "============================================================"
