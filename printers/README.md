@@ -124,7 +124,7 @@ replace a measured pivot depth with a guess.
 
 ## Turn Rot
 
-`turn-rot/` matches the machine as of 2026-12-11. Six kinematic axes -
+`turn-rot/` matches the machine as of 2026-12-15. Six kinematic axes -
 X Y Z A B R - on `cartesianxy3zr`, with hand-written `T0`/`T1` macros
 over a live `[dual_carriage]`, and rotary homing done by an operator
 rather than by an endstop.
@@ -173,9 +173,26 @@ cancel and every tool change drives the bed into the part.
   so a pause backs the bed off and leaves the toolhead where it is.
   Fill them in once this frame's safe corner is measured; an invented
   one sweeps the nozzle across the part, which is worse than not parking.
-- **No `[extruder1]`.** T1's filament drive is still a
-  `[manual_stepper e1]` with no heater or thermistor pins, so `T1`
-  raises an error before anything moves.
+- **T1's extruder is new and has never turned.** The machine grew a
+  real `[extruder1]` on 2026-12-15 (SKR mini Y driver slot, heater and
+  thermistor on the Octopus), which retired `[manual_stepper e1]` - it
+  had to, because T0's motor moved onto its pins. `T1` therefore runs
+  for the first time, and so does its `SET_RETRACTION`. Check the E
+  direction and `rotation_distance` on both extruders before printing;
+  `7.44` on `[extruder1]` is only what the manual stepper carried.
+- **The second thermistor types are guesses.** `[extruder1]` and the new
+  `[heater_bed]` carry `EPCOS 100K B57560G104F` and
+  `ATC Semitec 104GT-2`; the machine file marks both "check sensor
+  type". A wrong curve reads a plausible-but-false temperature.
+- **The safety checks are on now, with printer-2's geometry.**
+  `[CartesianXY3ZSafety] disable_safety_checks: False` as of 2026-12-15.
+  The section sets nothing else, so every bound comes from the module's
+  defaults - and merely having the section present raises
+  `extruder_width_tip_to_y` from 6.5 to 33.5 mm, the two default blocks
+  disagreeing with each other. `max_ab_discrepancy` runs at its 300 mm
+  default, and the module never looks at carriages, so it cannot see the
+  one `T0` parks. Expect either false rejections or false confidence
+  until this frame is measured.
 - **`Z_TILT_ADJUST` is commented out** in `TURNROT_HOME_3` and depends on
   `probe.cfg`, which is not in this repo. `[z_tilt]` itself is
   configured and its `z_positions` are frame geometry, so they transfer.
